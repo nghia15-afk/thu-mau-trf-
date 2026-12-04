@@ -1,0 +1,10 @@
+{
+  "name": "kho-thu-mua",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "@supabase/supabase-js": "^2.119.2"
+  }
+}

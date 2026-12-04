@@ -1,0 +1,4 @@
+{
+  "outputDirectory": "public",
+  "crons": [{ "path": "/api/morning", "schedule": "30 0 * * *" }]
+}
