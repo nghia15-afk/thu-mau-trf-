@@ -280,13 +280,14 @@ V.kho = () => `<h1>Nhập / Xuất kho</h1><p class="sub">Tồn kho tự cập n
   <div class="card" style="margin-bottom:12px"><h2>Ghi phiếu mới</h2>
     <form class="form" id="mvForm">
       <label>Loại phiếu<select id="mvType"><option value="xuat">Xuất kho</option><option value="nhap">Nhập kho (không theo đơn)</option></select></label>
-      <label>Mặt hàng<select id="mvItem">${S.items.map(i=>`<option value="${i.id}">${i.code} · ${i.name}</option>`).join("")}</select></label>
+      <label>Mặt hàng<input id="mvItem" list="mvItems" autocomplete="off" placeholder="${S.items.length?"Gõ mã hoặc tên hàng để tìm":"Chưa có mặt hàng, nhập ở tab Hàng & định mức"}" required><datalist id="mvItems">${S.items.map(i=>`<option value="${i.code} · ${i.name}">Tồn ${fmt(i.stock)} ${i.unit}</option>`).join("")}</datalist><span class="date" id="mvHint"></span></label>
       <label>Số lượng<input id="mvQty" type="number" min="1" value="1" required></label>
       <label>Ghi chú / bộ phận nhận<input id="mvRef" placeholder="VD: Xưởng bánh ca chiều"></label>
       <button class="btn pri" type="submit">Lưu phiếu</button>
-    </form></div>
+    </form>
+    <div class="row" style="margin-top:12px"><button class="btn" data-imp="pk">Nhập nhiều phiếu từ file Excel/CSV</button><span class="date">Mỗi dòng trong file là một phiếu nhập hoặc xuất.</span></div></div>
   <div class="card tbl"><h2>Lịch sử phiếu</h2><table><thead><tr><th>Ngày</th><th>Loại</th><th>Mặt hàng</th><th class="r">SL</th><th>Tham chiếu</th></tr></thead><tbody>
-  ${S.moves.map(m => `<tr><td class="num">${m.date}</td><td>${m.type==="nhap"?pill(["Nhập","p-green"]):pill(["Xuất","p-grey"])}</td><td>${item(m.itemId).name}</td><td class="r num">${fmt(m.qty)}</td><td>${m.ref||""}</td></tr>`).join("")}
+  ${[...S.moves].sort((a,b) => { const k = d => String(d||"").split("/").reverse().join(""); return k(b.date).localeCompare(k(a.date)) || (b.id??1e12)-(a.id??1e12) }).map(m => `<tr><td class="num">${m.date}</td><td>${m.type==="nhap"?pill(["Nhập","p-green"]):pill(["Xuất","p-grey"])}</td><td>${item(m.itemId).name}</td><td class="r num">${fmt(m.qty)}</td><td>${m.ref||""}</td></tr>`).join("")}
   </tbody></table></div>`;
 
 V.dexuat = () => {
@@ -402,6 +403,8 @@ function payForm(d){
 
 /* ---------- Nhập từ file ---------- */
 const IMP = {
+  pk:{title:"phiếu nhập/xuất kho", sheet:"phieu kho", cols:[
+    {k:"date",h:"Ngày",t:"d"},{k:"kind",h:"Loại phiếu",req:1},{k:"code",h:"Mã hàng",req:1},{k:"qty",h:"Số lượng",t:"n",req:1},{k:"ref",h:"Ghi chú"}]},
   hang:{title:"hàng hóa & định mức", sheet:"hang hoa", cols:[
     {k:"code",h:"Mã hàng",req:1},{k:"name",h:"Tên hàng"},{k:"unit",h:"Đơn vị tính"},{k:"sup",h:"Nhà cung cấp chính"},{k:"price",h:"Đơn giá",t:"n"},
     {k:"stock",h:"Tồn đầu kỳ",t:"n"},{k:"min",h:"Min",t:"n"},{k:"max",h:"Max",t:"n"},{k:"lead",h:"Thời gian giao (ngày)",t:"n"},{k:"cycle",h:"Chu kỳ mua"}],
@@ -435,6 +438,7 @@ function analyse(type, rows){
   const head = rows[0].map(nbase), idx = {}, missing = [];
   def.cols.forEach(c => { const j = head.indexOf(nbase(c.h)); if (j>=0) idx[c.k]=j; else if (c.req) missing.push(c.h) });
   if (missing.length) return {err:`Thiếu cột bắt buộc: ${missing.join(", ")}. Dòng đầu tiên của file phải là tiêu đề cột.`};
+  const run = {};
   const out = rows.slice(1).map((r,n) => {
     const v = {}, errs = [], warns = [];
     def.cols.forEach(c => { if (idx[c.k]===undefined) return; let x = r[idx[c.k]]; x = (x===undefined?"":x);
@@ -454,6 +458,15 @@ function analyse(type, rows){
       if (v.price!=null && v.price<=0) errs.push("Đơn giá phải lớn hơn 0");
       if (v.valid && v.valid < TODAY_ISO) warns.push("Báo giá đã hết hạn");
       if (v.sup && !S.sups.some(s => nrm(s.name)===nrm(v.sup))) warns.push("NCC chưa có, sẽ tạo mới") }
+    if (type==="pk") { key = v.code; const it = v.code && findItem(v.code);
+      if (v.code && !it) errs.push("Mã hàng chưa có trong danh mục"); v.itemId = it?.id; if (it) v.name = it.name;
+      if (v.kind) { const k = nrm(v.kind); v.kind = /^(nhap|n|in)\b/.test(k) ? "nhap" : /^(xuat|x|out)\b/.test(k) ? "xuat" : (errs.push("Loại phiếu phải là Nhập hoặc Xuất"), null) }
+      if (v.qty!=null && v.qty<=0) errs.push("Số lượng phải lớn hơn 0");
+      if (v.date && v.date > TODAY_ISO) errs.push("Ngày ở tương lai");
+      act = v.kind==="nhap" ? "Nhập" : "Xuất";
+      if (it && v.kind && v.qty>0 && !errs.length) { run[it.id] = run[it.id] ?? it.stock;
+        if (v.kind==="xuat" && v.qty > run[it.id]) errs.push(`Không đủ hàng: tồn chỉ còn ${fmt(run[it.id])}`);
+        else run[it.id] += v.kind==="nhap" ? v.qty : -v.qty } }
     return {line:n+2, v, key, act: errs.length ? "Lỗi" : act, errs, warns};
   });
   return {rows:out};
@@ -461,7 +474,7 @@ function analyse(type, rows){
 function importForm(type){
   const def = IMP[type]; imp = {type};
   modal(`<h2>Nhập ${def.title} từ file</h2>
-  <p class="sub" style="margin-bottom:10px">Nhận file Excel (.xlsx, .xls) hoặc CSV. Dòng đầu là tiêu đề cột, thứ tự cột không quan trọng. ${type==="bg"?"Mỗi dòng thêm một báo giá.":"Dòng trùng mã/tên đã có sẽ được cập nhật, ô để trống giữ nguyên giá trị cũ."}</p>
+  <p class="sub" style="margin-bottom:10px">Nhận file Excel (.xlsx, .xls) hoặc CSV. Dòng đầu là tiêu đề cột, thứ tự cột không quan trọng. ${type==="bg"?"Mỗi dòng thêm một báo giá.":type==="pk"?"Mỗi dòng là một phiếu. Loại phiếu ghi Nhập hoặc Xuất. Ngày để trống thì lấy hôm nay. Phiếu xuất vượt tồn sẽ bị bỏ qua.":"Dòng trùng mã/tên đã có sẽ được cập nhật, ô để trống giữ nguyên giá trị cũ."}</p>
   <div class="note"><b>Các cột</b> (* là bắt buộc):<div class="row" style="gap:6px;margin-top:6px">${def.cols.map(c=>`<span class="pill p-grey">${c.h}${c.req?" *":""}</span>`).join("")}</div></div>
   <div class="row" style="margin-bottom:12px"><button class="btn sm" id="copyHdr">Sao chép dòng tiêu đề</button><span class="date">Dán tiêu đề vào ô A1 của Excel để tạo file mẫu nhanh.</span></div>
   <label>Chọn file<input type="file" id="impFile" accept=".xlsx,.xls,.csv"></label>
@@ -473,13 +486,18 @@ function showPreview(res){
   const box = $("#impPrev"), go = $("#impGo");
   if (res.err) { box.innerHTML = `<div class="note" style="background:var(--red-soft);color:var(--red)">${res.err}</div>`; go.disabled = true; imp.rows = null; return }
   imp.rows = res.rows; const ok = res.rows.filter(r => r.act!=="Lỗi"), nNew = ok.filter(r=>r.act==="Thêm mới").length, nUp = ok.length-nNew, nErr = res.rows.length-ok.length;
+  const isPk = imp.type==="pk", nIn = ok.filter(r=>r.act==="Nhập").length;
   const pick = {hang:["code","name","unit","stock","min","max","lead","cycle"]}[imp.type]; const shown = IMP[imp.type].cols.filter(c => !pick || pick.includes(c.k));
-  box.innerHTML = `<div class="row" style="gap:6px;margin-bottom:8px">${pill([`${res.rows.length} dòng`,"p-grey"])}${pill([`${nNew} thêm mới`,"p-green"])}${pill([`${nUp} cập nhật`,"p-blue"])}${nErr?pill([`${nErr} lỗi, sẽ bỏ qua`,"p-red"]):""}</div>
+  if (isPk) shown.splice(3, 0, {k:"name",h:"Tên hàng"});
+  box.innerHTML = `<div class="row" style="gap:6px;margin-bottom:8px">${pill([`${res.rows.length} dòng`,"p-grey"])}${isPk ? pill([`${nIn} phiếu nhập`,"p-green"])+pill([`${ok.length-nIn} phiếu xuất`,"p-blue"]) : pill([`${nNew} thêm mới`,"p-green"])+pill([`${nUp} cập nhật`,"p-blue"])}${nErr?pill([`${nErr} lỗi, sẽ bỏ qua`,"p-red"]):""}</div>
   <div class="tbl" style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Dòng</th>${shown.map(c=>`<th>${c.h}</th>`).join("")}<th>Kết quả</th></tr></thead><tbody>
-  ${res.rows.map(r=>`<tr><td class="num">${r.line}</td>${shown.map(c=>{const x=r.v[c.k]; return `<td class="${c.t?"num":""}">${x==null?`<span class="date">–</span>`:c.t==="n"?fmt(x):c.t==="d"?fD(x):x}</td>`}).join("")}<td>${pill([r.act, r.act==="Lỗi"?"p-red":r.act==="Cập nhật"?"p-blue":"p-green"])}${[...r.errs,...r.warns].map(e=>`<div class="date" style="color:${r.errs.includes(e)?"var(--red)":"var(--amber)"}">${e}</div>`).join("")}</td></tr>`).join("")}
+  ${res.rows.map(r=>`<tr><td class="num">${r.line}</td>${shown.map(c=>{const x=r.v[c.k]; return `<td class="${c.t?"num":""}">${x==null?`<span class="date">${c.k==="date"&&isPk?"hôm nay":"–"}</span>`:c.t==="n"?fmt(x):c.t==="d"?fD(x):c.k==="kind"?(x==="nhap"?"Nhập":"Xuất"):x}</td>`}).join("")}<td>${pill([r.act, r.act==="Lỗi"?"p-red":(r.act==="Cập nhật"||r.act==="Xuất")?"p-blue":"p-green"])}${[...r.errs,...r.warns].map(e=>`<div class="date" style="color:${r.errs.includes(e)?"var(--red)":"var(--amber)"}">${e}</div>`).join("")}</td></tr>`).join("")}
   </tbody></table></div>`;
   go.disabled = !ok.length; go.textContent = ok.length ? `Nhập ${ok.length} dòng hợp lệ` : "Không có dòng hợp lệ";
 }
+function findItem(t){ const k = nrm(String(t||"").split(" · ")[0]), full = nrm(t); if (!full) return null;
+  return S.items.find(i => nrm(i.code)===k) || S.items.find(i => nrm(i.name)===full) || S.items.find(i => nrm(i.code+" · "+i.name)===full) || null }
+document.addEventListener("input", e => { if (e.target.id!=="mvItem") return; const it = findItem(e.target.value), h = $("#mvHint"); if (h) h.textContent = it ? `Tồn hiện tại: ${fmt(it.stock)} ${it.unit}` : "" });
 function ensureSup(name){ if (name && !S.sups.some(s=>nrm(s.name)===nrm(name))) S.sups.push({id:Math.max(0,...S.sups.map(x=>x.id))+1,name,contact:"",phone:"",terms:30,limit:0}) }
 function applyImport(){
   const ok = imp.rows.filter(r => r.act!=="Lỗi"); const set = (o,v) => Object.entries(v).forEach(([k,x]) => { if (x!=null && k!=="itemId") o[k]=x });
@@ -490,8 +508,10 @@ function applyImport(){
       if (ex) { const {name,...rest}=v; set(ex, rest) } else S.sups.push({id:Math.max(0,...S.sups.map(x=>x.id))+1, name:v.name, contact:v.contact||"", phone:v.phone||"", terms:v.terms??30, limit:v.limit??0}) }
     if (imp.type==="bg") { ensureSup(v.sup); const sup = S.sups.find(s=>nrm(s.name)===nrm(v.sup)).name;
       S.quotes.push({id:Math.max(0,...S.quotes.map(q=>q.id))+1, itemId:v.itemId, sup, price:v.price, date:v.date||TODAY_ISO, valid:v.valid}) }
+    if (imp.type==="pk") { const it = item(v.itemId); it.stock += v.kind==="nhap" ? v.qty : -v.qty; if (v.kind==="xuat") { it.use30 += v.qty; it.lastOut = 0 }
+      S.moves.unshift({date:(v.date||TODAY_ISO).split("-").reverse().join("/"), type:v.kind, itemId:it.id, qty:v.qty, ref:v.ref||"Nhập từ file"}) }
   });
-  save(); closeModal(); render(); toast(`Đã nhập ${ok.length} dòng ${IMP[imp.type].title}`);
+  save(); closeModal(); render(); toast(imp.type==="pk" ? `Đã ghi ${ok.length} phiếu nhập/xuất kho` : `Đã nhập ${ok.length} dòng ${IMP[imp.type].title}`);
 }
 function readFile(file){
   const isCSV = /\.csv$/i.test(file.name), fr = new FileReader();
@@ -619,7 +639,8 @@ document.addEventListener("change", e => { if (e.target.classList.contains("sg-c
 document.addEventListener("submit", e => {
   if (e.target.id === "cfgForm") { e.preventDefault(); S.cfg.time=$("#cTime").value||"07:30"; S.cfg.to.forEach((r,k)=>r.on=$("#to"+k).checked); S.cfg.skip=$("#cSkip").checked; save(); render(); toast("Đã lưu. Báo cáo sẽ gửi lúc "+S.cfg.time+" mỗi sáng"); return }
   if (e.target.id !== "mvForm") return; e.preventDefault();
-  const it=item(+$("#mvItem").value), q=+$("#mvQty").value, type=$("#mvType").value;
+  const it=findItem($("#mvItem").value), q=+$("#mvQty").value, type=$("#mvType").value;
+  if (!it) { toast("Không tìm thấy mặt hàng. Gõ mã hoặc tên rồi chọn trong danh sách gợi ý."); $("#mvItem").focus(); return }
   if (!q || q<1) return;
   if (type==="xuat" && q>it.stock) { toast(`Không đủ hàng: tồn ${it.name} chỉ còn ${fmt(it.stock)}`); return }
   it.stock += type==="nhap"?q:-q; if(type==="xuat"){ it.use30+=q; it.lastOut=0 }
