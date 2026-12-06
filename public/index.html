@@ -142,7 +142,7 @@ let role = "mua", tab = "sang";
 const $ = s => document.querySelector(s);
 const fmt = n => Math.round(n).toLocaleString("vi-VN");
 const money = n => n >= 1e6 ? (n/1e6).toLocaleString("vi-VN",{maximumFractionDigits:1})+" tr" : fmt(n)+" đ";
-const item = id => S.items.find(i => i.id === id);
+const item = id => S.items.find(i => i.id === id) || (S.gone||[]).find(i => i.id === id);
 const onOrder = it => S.pos.filter(p => p.status === "cho" || p.status === "duyet").flatMap(p => p.lines).filter(l => l.itemId === it.id).reduce((a,l) => a + l.qty, 0);
 const perDay = it => it.use30 / 30;
 const rop = it => Math.ceil(perDay(it) * it.lead + it.min);
@@ -291,7 +291,7 @@ V.kho = () => `<h1>Nhập / Xuất kho</h1><p class="sub">Tồn kho tự cập n
     <div class="row" style="margin-top:12px"><button class="btn" data-imp="pk">Nhập nhiều phiếu từ file Excel/CSV</button><span class="date">Mỗi dòng trong file là một phiếu nhập hoặc xuất.</span></div></div>
   <div class="card tbl"><div class="row" style="justify-content:space-between;align-items:baseline"><h2>Lịch sử phiếu</h2>${role==="ql"?`<button class="btn sm" id="mvLog">Xem lịch sử sửa/xóa</button>`:""}</div>
   <p class="date" style="margin:0 0 8px">Phiếu do bạn ghi sửa hoặc xóa được trong 24 giờ. Quá 24 giờ, hoặc phiếu nhận hàng theo đơn mua, thì nhờ Quản lý.</p><table><thead><tr><th>Ngày</th><th>Loại</th><th>Mặt hàng</th><th class="r">SL</th><th>Tham chiếu</th><th></th></tr></thead><tbody>
-  ${[...S.moves].sort((a,b) => { const k = d => String(d||"").split("/").reverse().join(""); return k(b.date).localeCompare(k(a.date)) || (b.id??1e12)-(a.id??1e12) }).map(m => `<tr><td class="num">${m.date}</td><td>${m.type==="nhap"?pill(["Nhập","p-green"]):pill(["Xuất","p-grey"])}</td><td>${item(m.itemId).name}</td><td class="r num">${nq(m.qty)}</td><td>${m.ref||""}</td><td style="white-space:nowrap">${canEditMove(m)?`<button class="btn sm" data-mvedit="${m.id}">Sửa</button> <button class="btn sm" data-mvdel="${m.id}">Xóa</button>`:""}</td></tr>`).join("")}
+  ${[...S.moves].sort((a,b) => { const k = d => String(d||"").split("/").reverse().join(""); return k(b.date).localeCompare(k(a.date)) || (b.id??1e12)-(a.id??1e12) }).map(m => `<tr><td class="num">${m.date}</td><td>${m.type==="nhap"?pill(["Nhập","p-green"]):pill(["Xuất","p-grey"])}</td><td>${(item(m.itemId)||{name:"?"}).name}</td><td class="r num">${nq(m.qty)}</td><td>${m.ref||""}</td><td style="white-space:nowrap">${canEditMove(m)?`<button class="btn sm" data-mvedit="${m.id}">Sửa</button> <button class="btn sm" data-mvdel="${m.id}">Xóa</button>`:""}</td></tr>`).join("")}
   </tbody></table></div>`;
 
 V.dexuat = () => {
@@ -852,6 +852,81 @@ async function runAnAI(btn){ if (!SAMPLE) return aiOff(); const an = anomalies()
   catch (e) { out.textContent = (e.text ? e.text + "\n\n" : "") + AIERR(e.code) }
   btn.disabled = false; btn.textContent = "AI đánh giá lại" }
 
+/* ---------- Kiểm tra dữ liệu: mã trùng, mã lỗi, phiếu lỗi ---------- */
+let aiChk = null;
+const codeKey = s => nrm(s).replace(/[\s\-_.\/]/g, "");
+const supKey = s => " " + nrm(s).replace(/[.,]/g, " ") + " ";
+const COUNT_UNITS = ["cai","chiec","hop","thung","bao","chai","lon","goi","tui","can","cuon","bich","kien","vi","khay","qua","trai","bo"];
+const MV = m => `${m.type==="nhap"?"nhập":"xuất"} ${nq(m.qty)} ${(item(m.itemId)||{}).unit||""} ngày ${m.date}`;
+function dataChecks(){ const out = [], add = (lvl, kind, text, acts = []) => out.push({lvl, kind, text, acts});
+  const itemBtn = it => ["Sửa mã", `data-item="${it.id}"`], mvBtns = m => canEditMove(m) ? [["Sửa phiếu", `data-mvedit="${m.id}"`], ["Xóa phiếu", `data-mvdel="${m.id}"`]] : [];
+  const lbl = it => `${it.code} · ${it.name}`;
+  // 1. Mã hàng trùng hoặc gần trùng
+  const byCode = new Map(), byName = new Map(), seen = new Set();
+  S.items.forEach(it => { const k = codeKey(it.code); if (k) byCode.set(k, [...(byCode.get(k)||[]), it]); const n = nrm(it.name); if (n) byName.set(n, [...(byName.get(n)||[]), it]) });
+  byCode.forEach(g => { if (g.length < 2) return; g.forEach(i => seen.add(i.id));
+    add("p-red", "Mã trùng", `${g.map(i => `"${i.code}"`).join(", ")} chỉ khác nhau ở chữ hoa/thường, khoảng trắng hoặc dấu gạch: ${g.map(i => i.name).join(" / ")}.`, [["Gộp mã", `data-merge="${g.map(i=>i.id).join(",")}"`]]) });
+  byName.forEach(g => { if (g.length < 2 || g.every(i => seen.has(i.id))) return;
+    const sameUnit = g.every(i => nrm(i.unit)===nrm(g[0].unit));
+    add(sameUnit ? "p-red" : "p-amb", "Cùng tên, khác mã", `"${g[0].name}" đang có ${g.length} mã: ${g.map(i => `${i.code} (${i.unit||"chưa có ĐVT"}, tồn ${nq(i.stock)})`).join(", ")}.${sameUnit?"":" Đơn vị khác nhau, có thể là hai quy cách thật; kiểm tra trước khi gộp."}`, [["Gộp mã", `data-merge="${g.map(i=>i.id).join(",")}"`]]) });
+  // 2. Mã lỗi, thiếu thông tin, định mức sai
+  S.items.forEach(it => { const c = String(it.code||"");
+    if (!c.trim()) add("p-red", "Thiếu mã", `${it.name} chưa có mã hàng.`, [itemBtn(it)]);
+    else if (c !== c.trim() || /\s/.test(c) || /[^A-Za-z0-9\-_.\/]/.test(c)) add("p-amb", "Mã sai định dạng", `Mã "${c}" (${it.name}) có ${c!==c.trim()?"khoảng trắng ở đầu/cuối":/\s/.test(c)?"khoảng trắng":"dấu tiếng Việt hoặc ký tự đặc biệt"}. Dễ gõ nhầm khi nhập phiếu hoặc nhập file.`, [itemBtn(it)]);
+    if (!String(it.unit||"").trim()) add("p-amb", "Thiếu đơn vị tính", `${lbl(it)} chưa có đơn vị tính.`, [itemBtn(it)]);
+    if (it.max > 0 && it.min >= it.max) add("p-amb", "Định mức sai", `${lbl(it)}: Min ${fmt(it.min)} không nhỏ hơn Max ${fmt(it.max)}.`, [itemBtn(it)]);
+    if (it.stock < 0) add("p-red", "Tồn âm", `${lbl(it)} đang tồn ${nq(it.stock)} ${it.unit}. Có phiếu xuất ghi thừa hoặc thiếu phiếu nhập.`, []);
+    if (!it.price && it.stock > 0) add("p-blue", "Chưa có giá", `${lbl(it)} còn tồn ${nq(it.stock)} nhưng đơn giá bằng 0, báo cáo giá trị tồn và giá thành sẽ sai.`, [itemBtn(it)]) });
+  // 3. Phiếu kho lỗi
+  const live = S.moves.filter(m => m.id != null);
+  live.filter(m => !item(m.itemId) || item(m.itemId).gone).forEach(m => add("p-red", "Phiếu của mã đã ngưng", `Phiếu ${MV(m)} thuộc mã "${(item(m.itemId)||{}).code||m.itemId}" đã ngưng dùng.`, mvBtns(m)));
+  const dup = new Map(); live.forEach(m => { const k = [m.iso, m.raw, m.itemId, m.signed].join("|"); dup.set(k, [...(dup.get(k)||[]), m]) });
+  dup.forEach(g => { if (g.length < 2) return; const it = item(g[0].itemId) || {name:"?"}, last = g.reduce((a,b) => (b.id > a.id ? b : a));
+    add("p-amb", "Nghi phiếu trùng", `${g.length} phiếu giống hệt nhau: ${it.name}, ${MV(g[0])}${g.some(m=>m.note)?` (ghi chú: ${[...new Set(g.map(m=>m.note||"trống"))].join(" / ")})`:""}. Nếu ghi hai lần do bấm nhầm thì xóa bớt.`, mvBtns(last)) });
+  live.forEach(m => { const it = item(m.itemId); if (!it) return;
+    if (m.iso > TODAY_ISO) add("p-red", "Ngày lạ", `Phiếu ${MV(m)} (${it.name}) ghi ngày trong tương lai.`, mvBtns(m));
+    else if (dDiff(TODAY_ISO, m.iso) > 730) add("p-amb", "Ngày lạ", `Phiếu ${MV(m)} (${it.name}) ghi ngày cách đây hơn 2 năm, có thể gõ nhầm năm.`, mvBtns(m));
+    if (COUNT_UNITS.includes(nrm(it.unit).split(" ")[0]) && Math.abs(m.qty - Math.round(m.qty)) > 1e-9) add("p-amb", "Số lẻ với đơn vị đếm", `Phiếu ${MV(m)} (${it.name}): ${it.unit} thường là số nguyên. Có thể nhập nhầm đơn vị (ví dụ kg thay vì ${it.unit}).`, mvBtns(m)) });
+  S.items.forEach(it => { const ms = live.filter(m => m.itemId===it.id);
+    ["nhap","xuat"].forEach(tp => { const qs = ms.filter(m => m.type===tp && m.raw!=="dieu_chinh" && m.note!=="Tồn đầu kỳ"), v = qs.map(m => m.qty).sort((a,b)=>a-b); if (v.length < 4) return; const med = v[Math.floor(v.length/2)];
+      qs.filter(m => med > 0 && m.qty >= med*8).forEach(m => add("p-amb", "Số lượng bất thường", `Phiếu ${MV(m)} (${it.name}) gấp ${Math.round(m.qty/med)} lần mức thường (${nq(med)} ${it.unit}). Kiểm tra có gõ thừa số 0 không.`, mvBtns(m))) });
+    // tồn âm giữa chừng: đi lại theo thời gian các phiếu đã tải
+    if (it.stock >= 0 && ms.length) { const asc = [...ms].sort((a,b) => String(a.iso).localeCompare(String(b.iso)) || a.id-b.id); let run = it.stock - asc.reduce((a,m) => a+sgn(m)*m.qty, 0);
+      for (const m of asc) { run += sgn(m)*m.qty; if (run < -1e-9) { add("p-amb", "Xuất trước khi nhập", `${it.name}: sau phiếu ${MV(m)} tồn xuống ${nq(run)} ${it.unit}. Thường do ghi phiếu nhập trễ ngày hoặc sai ngày.`, mvBtns(m)); break } } } });
+  // 4. Nhà cung cấp, báo giá, công thức
+  const sk = new Map(); S.sups.forEach(s => { const k = supKey(s.name).replace(/ (cong ty|cty|tnhh|co phan|cp|dntn|tm|dv|thuong mai|dich vu|xnk|ho kinh doanh|hkd) /g, " ").replace(/\s+/g, " ").trim(); if (k) sk.set(k, [...(sk.get(k)||[]), s]) });
+  sk.forEach(g => { if (g.length > 1) add("p-amb", "Nhà cung cấp trùng", `${g.map(s => `"${s.name}"`).join(" và ")} có vẻ là cùng một nhà cung cấp. Công nợ và báo giá đang bị tách làm hai.`, [["Sửa NCC", `data-sup="${g[1].id}"`]]) });
+  S.quotes.forEach(q => { const it = item(q.itemId); if (!it) return;
+    if (!(q.price > 0)) add("p-red", "Báo giá lỗi", `Báo giá ${it.name} của ${q.sup} có đơn giá ${fmt(q.price||0)} đ.`);
+    else if (it.price > 0 && (q.price > it.price*5 || q.price < it.price/5)) add("p-amb", "Báo giá lệch đơn vị", `${it.name}: ${q.sup} báo ${fmt(q.price)} đ/${it.unit}, giá mua hiện tại ${fmt(it.price)} đ. Có thể báo giá theo đơn vị khác (thùng, gram…).`);
+    if (q.date && q.valid && q.valid < q.date) add("p-amb", "Báo giá lỗi", `Báo giá ${it.name} của ${q.sup}: hết hạn ${fD(q.valid)} trước ngày báo ${fD(q.date)}.`) });
+  (S.ct||[]).forEach(l => { const it = item(l.itemId), f = (S.fp||[]).find(x => x.id===l.fp); if (f && (!it || it.gone)) add("p-red", "Công thức dùng mã đã ngưng", `${f.name} dùng nguyên liệu "${it ? it.code : l.itemId}" đã ngưng. Giá thành đang tính sai.`, [["Sửa công thức", `data-fpedit="${f.id}"`]]) });
+  return out.sort((a,b) => ({"p-red":0,"p-amb":1,"p-blue":2}[a.lvl]) - ({"p-red":0,"p-amb":1,"p-blue":2}[b.lvl])) }
+function chkView(){ const list = dataChecks(), nR = list.filter(c => c.lvl==="p-red").length, kinds = [...new Set(list.map(c => c.kind))];
+  const aiGroups = aiChk && (aiChk.nhom||[]).map(g => ({...g, its:(g.ma||[]).map(c => S.items.find(i => i.code===c)).filter(Boolean)})).filter(g => g.its.length > 1);
+  return `<div class="note">App tự dò mã trùng (khác hoa/thường, khoảng trắng, dấu gạch, cùng tên khác mã), mã sai định dạng, tồn âm, phiếu trùng, ngày lạ, số lượng bất thường, nhà cung cấp trùng, báo giá lệch đơn vị. AI dò thêm mã viết khác nhưng cùng một hàng. Không có gì tự sửa: bạn bấm nút mới sửa hoặc gộp.</div>
+  <div class="row" style="margin-bottom:12px"><button class="btn pri" id="chkAI">${aiChk?"AI dò lại":"AI dò mã nghi trùng"}</button><span class="date">${list.length ? `${list.length} vấn đề, ${nR} lỗi cần sửa ngay. Kiểm tra trên ${S.items.length} mã và ${S.moves.length} phiếu gần nhất.` : ""}</span></div>
+  ${aiChk ? `<div class="aibox"><div class="eyebrow">AI dò mã nghi trùng</div>${aiChk.nhan_xet?`<div style="margin-bottom:8px">${esc(aiChk.nhan_xet)}</div>`:""}
+    ${aiGroups.length ? `<div class="grid" style="gap:8px">${aiGroups.map(g => `<div class="card"><div class="row" style="margin-bottom:4px">${pill(["Nghi trùng", g.chac==="cao"?"p-red":"p-amb"])}<b>${g.its.map(i => esc(i.code+" · "+i.name)).join("  ↔  ")}</b></div><div>${esc(g.ly_do||"")}</div><div class="row" style="margin-top:6px"><button class="btn sm" data-merge="${g.its.map(i=>i.id).join(",")}" data-keep="${esc(g.giu||"")}">Gộp mã</button></div></div>`).join("")}</div>` : `<div class="date">AI không thấy mã nào nghi trùng ngoài các lỗi bên dưới.</div>`}
+    ${(aiChk.khac||[]).length ? `<div style="margin-top:8px">${aiChk.khac.map(k => `<div>- ${esc((k.ma?k.ma+": ":"")+(k.van_de||""))}</div>`).join("")}</div>` : ""}</div>` : ""}
+  ${list.length ? `<div class="row" style="margin-bottom:8px">${kinds.map(k => pill([`${k} ${list.filter(c=>c.kind===k).length}`, list.find(c=>c.kind===k).lvl])).join("")}</div>
+  <div class="grid" style="gap:8px">${list.map(c => `<div class="card"><div class="row" style="margin-bottom:4px">${pill([c.kind, c.lvl])}</div><div>${esc(c.text)}</div>${c.acts.length?`<div class="row" style="margin-top:6px">${c.acts.map(([t,a]) => `<button class="btn sm" ${a}>${t}</button>`).join("")}</div>`:""}</div>`).join("")}</div>` : `<div class="empty">Không phát hiện mã trùng, mã lỗi hay phiếu lỗi.</div>`}` }
+async function runChkAI(btn){ if (!SAMPLE) return aiOff();
+  btn.disabled = true; btn.textContent = "AI đang dò…";
+  const cat = S.items.map(i => `${i.code} | ${i.name} | ${i.unit} | ${i.sup||""}`).join("\n");
+  try { aiChk = await SAMPLE.json(`${AI_BASE}\nĐây là danh mục mã hàng của kho (mã | tên | đơn vị | nhà cung cấp chính):\n${cat}\n\nHãy tìm các nhóm mã có khả năng là CÙNG MỘT mặt hàng thật nhưng bị tạo thành nhiều mã: viết tắt, sai chính tả, thiếu dấu, đảo thứ tự chữ, tên thương hiệu viết khác. KHÔNG xếp chung các hàng khác quy cách thật (ví dụ bao 25kg và gói 1kg, loại 1 và loại 2) trừ khi gần như chắc chắn trùng. Cũng chỉ ra mã có đơn vị tính không hợp với tên (ví dụ tên "Sữa tươi 1L" mà đơn vị "kg"). Trả về DUY NHẤT JSON: {"nhan_xet":"1-2 câu tổng quát","nhom":[{"ma":["mã","mã"],"giu":"mã nên giữ (mã đúng chuẩn, rõ nghĩa nhất)","chac":"cao" hoặc "vua","ly_do":"1 câu vì sao nghi trùng"}],"khac":[{"ma":"mã","van_de":"1 câu"}]}. Chỉ dùng mã có trong danh mục. Không có thì để mảng rỗng.`, {modelTier:"default"}); render(); toast("AI đã dò xong") }
+  catch (e) { toast(AIERR(e.code)); btn.disabled = false; btn.textContent = "AI dò mã nghi trùng" } }
+function mergeForm(ids, keepCode){ const its = ids.map(id => item(id)).filter(i => i && !i.gone); if (its.length < 2) return toast("Các mã này đã được gộp rồi");
+  const keep = (its.find(i => i.code===keepCode) || its.slice().sort((a,b) => S.moves.filter(m=>m.itemId===b.id).length - S.moves.filter(m=>m.itemId===a.id).length)[0]).id;
+  modal(`<h2>Gộp mã hàng</h2><p class="sub">Chọn mã giữ lại. Mọi phiếu kho, đơn mua, báo giá, định mức và công thức của mã còn lại sẽ chuyển sang mã này; tồn kho cộng dồn. Mã bị gộp ngưng dùng và không tự hoàn tác được, nên kiểm tra kỹ đây đúng là cùng một hàng.</p>
+  <form id="mergeForm" class="grid" style="gap:6px">${its.map(i => `<label style="display:flex;gap:8px;align-items:flex-start;color:var(--ink);font-size:14px"><input type="radio" name="keep" value="${i.id}" ${i.id===keep?"checked":""} style="width:auto;margin-top:3px"><span><b>${esc(i.code)}</b> · ${esc(i.name)} <span class="date">(${esc(i.unit||"chưa có ĐVT")}, tồn ${nq(i.stock)}, ${S.moves.filter(m=>m.itemId===i.id).length} phiếu, giá ${fmt(i.price)} đ)</span></span></label>`).join("")}
+  ${new Set(its.map(i => nrm(i.unit))).size > 1 ? `<p style="color:var(--red);margin:4px 0">Các mã này khác đơn vị tính. Gộp sẽ cộng thẳng số lượng, nên chỉ gộp khi đơn vị thật ra giống nhau.</p>` : ""}
+  ${role==="ql" ? "" : `<p style="color:var(--amber);margin:4px 0">Chỉ Quản lý gộp được mã. Hãy báo Quản lý mở mục này.</p>`}
+  <div class="row" style="justify-content:flex-end;margin-top:6px"><button type="button" class="btn" data-close>Đóng</button><button class="btn pri" ${role==="ql"?"":"disabled"} data-ids="${its.map(i=>i.id).join(",")}">Gộp</button></div></form>`) }
+document.addEventListener("submit", e => { if (e.target.id !== "mergeForm") return; e.preventDefault();
+  const keep = +e.target.querySelector("input[name=keep]:checked").value, ids = e.target.querySelector("button.pri").dataset.ids.split(",").map(Number).filter(x => x !== keep), k = item(keep);
+  closeModal(); direct(async () => { for (const bo of ids) { const {error} = await SB.rpc("gop_ma_hang", {giu:keep, bo}); if (error) throw new Error(/gop_ma_hang|function/i.test(error.message) && !/Quản lý|Không tìm|khác nhau/.test(error.message) ? "máy chủ chưa có chức năng gộp mã, hãy chạy file SQL bổ sung" : error.message) } aiChk = null }, `Đã gộp ${ids.length} mã vào ${k.code}`) });
+
 /* ---------- Hỏi đáp bằng lời hoặc chữ ---------- */
 let chat = [], qDraft = "", listening = false, chatBusy = false;
 const QS = ["Tháng này đang nợ ai nhiều nhất?","Mặt hàng nào sắp hết?","Hôm nay cần mua gì, hết bao nhiêu tiền?","Có khoản nợ nào quá hạn không?"];
@@ -894,11 +969,11 @@ function micClick(){ if (!DICT) return; const i = $("#qIn"); if (i) qDraft = i.v
   DICT.start({language:"vi"}).catch(e => { if (e && e.code==="unavailable") DICT.start().catch(() => {}); else if (e && e.code==="not_granted") toast("Bạn chưa cho phép dùng micro. Vẫn gõ được câu hỏi.") }) }
 
 /* ---------- Trang Trợ lý AI ---------- */
-V.ai = () => { const subs = [["hoi","Hỏi đáp"],["dubao","Dự báo nhu cầu"],["doc","Đọc báo giá, hóa đơn"],["batthuong","Bất thường"]], nA = anomalies().length;
+V.ai = () => { const subs = [["hoi","Hỏi đáp"],["dubao","Dự báo nhu cầu"],["doc","Đọc báo giá, hóa đơn"],["batthuong","Bất thường"],["kiemtra","Kiểm tra dữ liệu"]], nA = anomalies().length, nK = aiSub==="kiemtra" ? 0 : dataChecks().filter(c => c.lvl==="p-red").length;
   return `<h1>Trợ lý AI</h1><p class="sub">AI gợi ý, người quyết định: định mức, báo giá, công nợ chỉ thay đổi khi bạn bấm xác nhận.</p>
   <div class="row" style="margin-bottom:12px">${SAMPLE ? pill(["AI đang bật","p-green"]) + `<span class="date">Chạy bằng Claude trên máy chủ công ty.</span>` : pill(["AI chưa bật","p-amb"]) + `<span class="date">AI chỉ chạy khi mở trang trong Claude. Dự báo, bất thường và câu hỏi mẫu vẫn tính được.</span>`}</div>
-  <div class="role" style="display:inline-flex;margin-bottom:14px;flex-wrap:wrap">${subs.map(([k,t]) => `<button data-aisub="${k}" class="${aiSub===k?"on":""}">${t}${k==="batthuong"&&nA?` <span class="badge">${nA}</span>`:""}</button>`).join("")}</div>
-  ${aiSub==="hoi" ? qaView() : aiSub==="dubao" ? fcView() : aiSub==="doc" ? docView() : anView()}` };
+  <div class="role" style="display:inline-flex;margin-bottom:14px;flex-wrap:wrap">${subs.map(([k,t]) => `<button data-aisub="${k}" class="${aiSub===k?"on":""}">${t}${k==="batthuong"&&nA?` <span class="badge">${nA}</span>`:""}${k==="kiemtra"&&nK?` <span class="badge">${nK}</span>`:""}</button>`).join("")}</div>
+  ${aiSub==="hoi" ? qaView() : aiSub==="dubao" ? fcView() : aiSub==="doc" ? docView() : aiSub==="kiemtra" ? chkView() : anView()}` };
 
 function aiClick(t, d){
   if (d.aisub) { aiSub = d.aisub; render(); return true }
@@ -909,6 +984,8 @@ function aiClick(t, d){
   if (t.id==="docSave") { saveDoc(); return true }
   if (t.id==="fcAI") { runFcAI(t); return true }
   if (t.id==="anAI") { runAnAI(t); return true }
+  if (t.id==="chkAI") { runChkAI(t); return true }
+  if (d.merge) { mergeForm(d.merge.split(",").map(Number), d.keep); return true }
   if (t.id==="aiMorning") { runMorningAI(t); return true }
   if (d.fca) { const it = item(+d.fca), f = fc(it); it.min = f.min; it.max = f.max; save(); render(); toast(`${it.name}: Min ${fmt(f.min)}, Max ${fmt(f.max)}`); return true }
   if (d.fcai) { const it = item(+d.fcai), a = aiFc.dong.find(x => x.ma===it.code); it.min = +a.min; it.max = +a.max; save(); render(); toast(`${it.name}: dùng định mức AI đề xuất`); return true }
@@ -932,10 +1009,10 @@ async function ok(p){ const {data, error} = await p; if (error) throw new Error(
 async function all(q){ let out = [], from = 0; for (;;) { const data = await ok(q().range(from, from + 999)); out = out.concat(data); if (data.length < 1000) return out; from += 1000 } }
 
 async function load(){
-  const [khos, ncc, hh, dm, ton, bg, dmua, dmd, cn, pk, xt, gm, cd, users] = await Promise.all([
+  let [khos, ncc, hh, dm, ton, bg, dmua, dmd, cn, pk, xt, gm, cd, users] = await Promise.all([
     all(() => SB.from("kho").select("*").order("id")),
     all(() => SB.from("nha_cung_cap").select("*").order("id")),
-    all(() => SB.from("hang_hoa").select("*").eq("ngung", false).order("id")),
+    all(() => SB.from("hang_hoa").select("*").order("id")),
     all(() => SB.from("dinh_muc").select("*").order("hang_id")),
     all(() => SB.from("ton_kho").select("*").order("hang_id")),
     all(() => SB.from("bao_gia").select("*").order("id")),
@@ -954,6 +1031,7 @@ async function load(){
   if (cfg.du_phong_ngay != null) SAFETY = +cfg.du_phong_ngay;
   const n = {};
   n.sups = ncc.map(s => ({id:s.id, name:s.ten, contact:s.nguoi_lien_he||"", phone:s.dien_thoai||"", terms:num(s.han_tt_ngay), limit:num(s.han_muc_no)}));
+  n.gone = hh.filter(h => h.ngung).map(h => ({id:h.id, code:h.ma, name:h.ten+" (ngưng)", unit:h.dvt, gone:true, stock:0, price:num(h.gia_mua), min:0, max:0, use30:0, lead:0, lastOut:0, sup:""})); hh = hh.filter(h => !h.ngung);
   n.items = hh.map(h => { const d = dm.find(x => x.hang_id===h.id && x.kho_id===KHO) || {}, t = ton.find(x => x.hang_id===h.id && x.kho_id===KHO) || {};
     const lastOut = t.xuat_cuoi ? dDiff(TODAY_ISO, t.xuat_cuoi) : Math.max(0, dDiff(TODAY_ISO, String(h.tao_luc).slice(0,10)));
     return {id:h.id, code:h.ma, name:h.ten, unit:h.dvt, sup:supName(h.ncc_chinh_id), lead:d.giao_ngay ?? 3, min:num(d.ton_min), max:num(d.ton_max), cycle:d.chu_ky||"Tuần", price:num(h.gia_mua), stock:num(t.ton), use30:num(t.xuat_30), lastOut} });
