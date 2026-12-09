@@ -294,17 +294,19 @@ V.kho = () => `<h1>Nhập / Xuất kho</h1><p class="sub">Tồn kho tự cập n
   ${[...S.moves].sort((a,b) => { const k = d => String(d||"").split("/").reverse().join(""); return k(b.date).localeCompare(k(a.date)) || (b.id??1e12)-(a.id??1e12) }).map(m => `<tr><td class="num">${m.date}</td><td>${m.type==="nhap"?pill(["Nhập","p-green"]):pill(["Xuất","p-grey"])}</td><td>${(item(m.itemId)||{name:"?"}).name}</td><td class="r num">${nq(m.qty)}</td><td>${m.ref||""}</td><td style="white-space:nowrap">${canEditMove(m)?`<button class="btn sm" data-mvedit="${m.id}">Sửa</button> <button class="btn sm" data-mvdel="${m.id}">Xóa</button>`:""}</td></tr>`).join("")}
   </tbody></table></div>`;
 
+const supOpts = (cur, price) => { const has = S.sups.some(s => s.name===cur);
+  return (has ? "" : `<option value="" data-p="${price}">-- Chọn nhà cung cấp --</option>`) + S.sups.map(s => `<option value="${esc(s.name)}" data-p="${price}"${s.name===cur?" selected":""}>${esc(s.name)} · ${fmt(price)}</option>`).join("") };
 V.dexuat = () => {
   const list = S.items.filter(i => suggest(i) > 0);
   return `<h1>Đề xuất mua kỳ ${NEXT_BUY}</h1><p class="sub">App liệt kê mặt hàng có (tồn + đang về) chạm điểm đặt hàng. Số lượng gợi ý đưa tồn về đúng mức Max, không hơn.</p>
   <div class="note"><div class="formula">Điểm đặt hàng = tiêu thụ TB/ngày × thời gian giao + Min</div><div class="formula">SL đề xuất = Max − (tồn hiện có + hàng đang về)</div>Thu mua có thể giảm số lượng. Tăng vượt đề xuất thì đơn được đánh dấu "ngoài đề xuất" và phải chờ Quản lý duyệt.</div>
   ${list.length ? `<div class="card tbl"><table><thead><tr><th></th><th>Mặt hàng</th><th>Nhà cung cấp · giá báo</th><th class="r">Tồn</th><th class="r">Đang về</th><th class="r">Điểm đặt</th><th class="r">Đề xuất</th><th class="r">SL đặt</th><th class="r">Thành tiền</th></tr></thead><tbody>
-  ${list.map(i => { const qs = validQuotes(i.id); const p0 = qs[0] ? qs[0].price : i.price; return `<tr><td><input type="checkbox" class="sg-ck" data-id="${i.id}" checked aria-label="Chọn ${i.name}" style="width:auto"></td><td>${i.name}<div class="date">${i.unit}</div></td><td>${qs.length ? `<select class="sg-s" id="s${i.id}" data-id="${i.id}" style="min-width:210px">${qs.map((q,k)=>`<option value="${q.sup}" data-p="${q.price}">${q.sup} · ${fmt(q.price)}${k===0&&qs.length>1?" (rẻ nhất)":""}</option>`).join("")}</select>` : `<select class="sg-s" id="s${i.id}" data-id="${i.id}"><option value="${i.sup}" data-p="${i.price}">${i.sup} · ${fmt(i.price)}</option></select><div>${pill(["Chưa có báo giá còn hạn","p-red"])}</div>`}</td><td class="r num">${fmt(i.stock)}</td><td class="r num">${fmt(onOrder(i))}</td><td class="r num">${fmt(rop(i))}</td><td class="r num"><b>${fmt(suggest(i))}</b></td><td class="r"><input type="number" min="0" class="sg-q num" id="q${i.id}" data-id="${i.id}" value="${suggest(i)}"></td><td class="r num" id="t${i.id}">${money(suggest(i)*p0)}</td></tr>` }).join("")}
+  ${list.map(i => { const qs = validQuotes(i.id); const p0 = qs[0] ? qs[0].price : i.price; return `<tr><td><input type="checkbox" class="sg-ck" data-id="${i.id}" checked aria-label="Chọn ${i.name}" style="width:auto"></td><td>${i.name}<div class="date">${i.unit}</div></td><td>${qs.length ? `<select class="sg-s" id="s${i.id}" data-id="${i.id}" style="min-width:210px">${qs.map((q,k)=>`<option value="${q.sup}" data-p="${q.price}">${q.sup} · ${fmt(q.price)}${k===0&&qs.length>1?" (rẻ nhất)":""}</option>`).join("")}</select>` : `<select class="sg-s" id="s${i.id}" data-id="${i.id}" style="min-width:210px">${supOpts(i.sup, i.price)}</select><div>${pill(["Chưa có báo giá còn hạn","p-red"])}</div>`}</td><td class="r num">${fmt(i.stock)}</td><td class="r num">${fmt(onOrder(i))}</td><td class="r num">${fmt(rop(i))}</td><td class="r num"><b>${fmt(suggest(i))}</b></td><td class="r"><input type="number" min="0" class="sg-q num" id="q${i.id}" data-id="${i.id}" value="${suggest(i)}"></td><td class="r num" id="t${i.id}">${money(suggest(i)*p0)}</td></tr>` }).join("")}
   </tbody></table>
   <div class="row" style="margin-top:12px;justify-content:space-between"><span>Tổng: <b class="num" id="sgTotal"></b></span>
-  <button class="btn pri" id="mkPO" ${role!=="mua"?"disabled title='Chỉ Thu mua lập đơn'":""}>Lập đơn mua (tách theo nhà cung cấp)</button></div></div>`
+  <button class="btn pri" id="mkPO" ${role==="kho"?"disabled title='Chỉ Thu mua hoặc Quản lý lập đơn'":""}>Lập đơn mua (tách theo nhà cung cấp)</button></div></div>`
   : `<div class="card empty">Kỳ này không có mặt hàng nào cần đặt. Tồn kho đang trong ngưỡng an toàn.</div>`}
-  <div class="row" style="margin-top:12px"><button class="btn" id="adhoc" ${role!=="mua"?"disabled":""}>Mua ngoài đề xuất…</button><span class="date">Dùng khi có nhu cầu đột xuất. Đơn luôn phải được duyệt.</span></div>`;
+  <div class="row" style="margin-top:12px"><button class="btn" id="adhoc" ${role==="kho"?"disabled":""}>Mua ngoài đề xuất…</button><span class="date">Dùng khi có nhu cầu đột xuất. Đơn luôn phải được duyệt.</span></div>`;
 };
 
 V.don = () => `<h1>Đơn mua</h1><p class="sub">Luồng: Thu mua lập đơn → Quản lý duyệt → Kho nhận hàng và đối chiếu → tồn kho cập nhật.</p>
@@ -614,12 +616,16 @@ function adhocForm(){
   modal(`<h2>Mua ngoài đề xuất</h2><p class="sub">Đơn này sẽ được gắn nhãn "Ngoài đề xuất" và bắt buộc Quản lý duyệt.</p>
   <form class="form" id="adForm">
     <label style="grid-column:1/-1">Mặt hàng<select id="adItem">${S.items.map(i=>`<option value="${i.id}">${i.name} (tồn ${fmt(i.stock)}, Max ${fmt(i.max)})</option>`).join("")}</select></label>
-    <label>Số lượng<input id="adQty" type="number" min="1" value="1"></label>
+    <label>Nhà cung cấp<select id="adSup">${supOpts(S.items[0] && S.items[0].sup, 0)}</select></label>
+    <label>Số lượng<input id="adQty" type="number" min="0.01" step="any" value="1"></label>
     <label>Lý do<input id="adWhy" placeholder="VD: đơn hàng lớn tháng 12" required></label>
     <div class="row" style="grid-column:1/-1;justify-content:flex-end"><button type="button" class="btn" data-close>Đóng</button><button class="btn pri">Gửi duyệt</button></div>
   </form>`);
-  $("#adForm").onsubmit = e => { e.preventDefault(); const it=item(+$("#adItem").value);
-    S.pos.push({id:Date.now(),no:nextNo(),sup:it.sup,date:TODAY,status:"cho",outside:true,why:$("#adWhy").value,lines:[{itemId:it.id,qty:+$("#adQty").value,price:it.price}]});
+  $("#adItem").onchange = () => { const it = item(+$("#adItem").value); if (it && S.sups.some(s => s.name===it.sup)) $("#adSup").value = it.sup };
+  $("#adForm").onsubmit = e => { e.preventDefault(); const it=item(+$("#adItem").value), sup=$("#adSup").value, q=+$("#adQty").value;
+    if (!it) return toast("Chọn mặt hàng"); if (!sup) return toast("Chọn nhà cung cấp"); if (!(q > 0)) return toast("Nhập số lượng");
+    const bq = validQuotes(it.id).find(x => x.sup===sup), price = bq ? bq.price : it.price;
+    S.pos.push({id:Date.now(),no:nextNo(),sup,date:TODAY,status:"cho",outside:true,why:$("#adWhy").value,lines:[{itemId:it.id,qty:q,price}]});
     save(); closeModal(); tab="don"; render(); toast("Đã gửi đơn chờ duyệt"); };
 }
 
@@ -674,6 +680,8 @@ document.addEventListener("click", e => {
     const bySup = {}; let outside=false;
     document.querySelectorAll(".sg-ck").forEach(c => { if(!c.checked) return; const it=item(+c.dataset.id); const q=+$("#q"+it.id).value||0; if(!q) return; if(q>suggest(it)) outside=true; const sp=$("#s"+it.id).value, pr=selPrice(it.id); (bySup[sp]=bySup[sp]||[]).push({itemId:it.id,qty:q,price:pr,over:q>suggest(it)}) });
     const sups = Object.keys(bySup); if(!sups.length){ toast("Chưa chọn mặt hàng nào"); return }
+    if (bySup[""]) { toast("Chọn nhà cung cấp cho: " + bySup[""].map(l => item(l.itemId).name).join(", ")); return }
+    if (!S.sups.length) { toast("Chưa có nhà cung cấp nào. Thêm ở tab Nhà cung cấp trước."); return }
     sups.forEach(s => S.pos.push({id:Date.now()+Math.random(),no:nextNo(),sup:s,date:TODAY,status:"cho",outside:bySup[s].some(l=>l.over),lines:bySup[s].map(({over,...l})=>l)}));
     save(); tab="don"; render(); toast(`Đã lập ${sups.length} đơn, chờ Quản lý duyệt`);
   }
