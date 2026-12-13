@@ -1,4 +1,5 @@
 {
   "outputDirectory": "public",
+  "buildCommand": "cp -f index.html public/index.html",
   "crons": [{ "path": "/api/morning", "schedule": "30 0 * * *" }]
 }
