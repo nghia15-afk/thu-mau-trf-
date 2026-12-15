@@ -290,7 +290,8 @@ V.kho = () => `<h1>Nhập / Xuất kho</h1><p class="sub">Tồn kho tự cập n
       <label>Ghi chú / bộ phận nhận<input id="mvRef" placeholder="VD: Xưởng bánh ca chiều"></label>
       <button class="btn pri" type="submit">Lưu phiếu</button>
     </form>
-    <div class="row" style="margin-top:12px"><button class="btn" data-imp="pk">Nhập nhiều phiếu từ file Excel/CSV</button><span class="date">Mỗi dòng trong file là một phiếu nhập hoặc xuất.</span></div></div>
+    <div class="row" style="margin-top:12px"><button class="btn" data-imp="pk">Nhập nhiều phiếu từ file Excel/CSV</button><span class="date">Mỗi dòng trong file là một phiếu nhập hoặc xuất.</span></div>
+    ${role!=="mua"?`<div class="row" style="margin-top:8px"><button class="btn pri" id="nxtBtn">Nhập báo cáo Nhập - Xuất - Tồn cuối ngày</button><span class="date">File "Tổng hợp nhập xuất tồn kho" từ phần mềm bán hàng. App tự ghi phiếu nhập, xuất và điều chỉnh tồn.</span></div>`:""}</div>
   <div class="card tbl"><div class="row" style="justify-content:space-between;align-items:baseline"><h2>Lịch sử phiếu</h2>${role==="ql"?`<button class="btn sm" id="mvLog">Xem lịch sử sửa/xóa</button>`:""}</div>
   ${S.priceCol===false?`<div class="note" style="background:var(--red-soft);color:var(--red)">Máy chủ chưa có cột đơn giá cho phiếu kho, giá sẽ không được lưu. Quản lý chạy file SQL bổ sung "don-gia-phieu-kho" trong Supabase.</div>`:""}<p class="date" style="margin:0 0 8px">Giá phiếu xuất tính theo FIFO: lấy giá lô nhập cũ nhất còn hàng trước. Ghi, sửa hoặc xóa phiếu có ngày lùi về trước thì giá các phiếu xuất sau đó tự tính lại. Phiếu do bạn ghi sửa hoặc xóa được trong 24 giờ. Quá 24 giờ, hoặc phiếu nhận hàng theo đơn mua, thì nhờ Quản lý.</p><table><thead><tr><th>Ngày</th><th>Loại</th><th>Mặt hàng</th><th class="r">SL</th><th class="r">Đơn giá</th><th class="r">Thành tiền</th><th>Tham chiếu</th><th></th></tr></thead><tbody>
   ${[...S.moves].sort((a,b) => { const k = d => String(d||"").split("/").reverse().join(""); return k(b.date).localeCompare(k(a.date)) || (b.id??1e12)-(a.id??1e12) }).map(m => `<tr><td class="num">${m.date}</td><td>${m.type==="nhap"?pill(["Nhập","p-green"]):pill(["Xuất","p-grey"])}</td><td>${(item(m.itemId)||{name:"?"}).name}</td><td class="r num">${nq(m.qty)}</td><td class="r num">${m.price!=null?fmt(m.price):`<span class="date">–</span>`}</td><td class="r num">${m.price!=null?fmt(m.qty*m.price):`<span class="date">–</span>`}</td><td>${m.ref||""}</td><td style="white-space:nowrap">${canEditMove(m)?`<button class="btn sm" data-mvedit="${m.id}">Sửa</button> <button class="btn sm" data-mvdel="${m.id}">Xóa</button>`:""}</td></tr>`).join("")}
@@ -881,6 +882,79 @@ async function runAnAI(btn){ if (!SAMPLE) return aiOff(); const an = anomalies()
   catch (e) { out.textContent = (e.text ? e.text + "\n\n" : "") + AIERR(e.code) }
   btn.disabled = false; btn.textContent = "AI đánh giá lại" }
 
+/* ---------- Nhập báo cáo Tổng hợp nhập xuất tồn cuối ngày (từ phần mềm bán hàng) ---------- */
+let nxt = null;
+const z = x => { const n = typeof x === "number" ? x : cellNum(x); return n == null || Math.abs(n) < 0.001 ? 0 : Math.round(n*1000)/1000 };
+function nxtForm(){ nxt = null;
+  modal(`<h2>Nhập báo cáo Nhập - Xuất - Tồn cuối ngày</h2>
+  <p class="sub" style="margin-bottom:10px">Chọn file "Tổng hợp nhập xuất tồn kho" xuất từ phần mềm bán hàng (cột Mã SKU, Tên hàng hóa, Đơn vị tính, Tồn đầu kỳ, Nhập trong kỳ, Xuất trong kỳ, Tồn cuối kỳ). App sẽ tự hạch toán:</p>
+  <ul class="date" style="margin:0 0 10px 18px;padding:0"><li>Nhập trong kỳ → phiếu nhập, đơn giá = giá trị ÷ số lượng.</li><li>Xuất trong kỳ → phiếu xuất, giá vốn tính theo FIFO.</li><li>Tồn đầu kỳ trong file khác tồn trong app → phiếu điều chỉnh trước, để tồn cuối khớp với file.</li><li>Mã chưa có trong danh mục → tự thêm mặt hàng mới.</li></ul>
+  <label>Chọn file Excel<input type="file" id="nxtFile" accept=".xlsx,.xls"></label>
+  <div id="nxtPrev" style="margin-top:12px"></div>
+  <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>Đóng</button><button class="btn pri" id="nxtGo" disabled>Hạch toán</button></div>`) }
+function nxtParse(rows){
+  const txt = rows.slice(0, 12).map(r => r.join(" ")).join(" "), dm = [...txt.matchAll(/(\d{1,2})\/(\d{1,2})\/(\d{4})/g)].map(m => `${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`);
+  const hi = rows.findIndex(r => r.some(c => /^ma sku$|^ma hang/.test(nrm(c))));
+  if (hi < 0) return {err:'Không thấy dòng tiêu đề có cột "Mã SKU". Hãy chọn đúng file Tổng hợp nhập xuất tồn kho.'};
+  const H = rows[hi].map(nrm), col = re => H.findIndex(h => re.test(h)), sub = rows[hi+1] || [];
+  const pair = re => { const i = col(re); if (i < 0) return null; const q = nrm(sub[i])==="so luong" ? i : i, v = nrm(sub[i+1])==="gia tri" ? i+1 : -1; return {q, v} };
+  const c = {code:col(/^ma sku$|^ma hang/), name:col(/^ten hang/), unit:col(/^don vi/), group:col(/^nhom hang/), sup:col(/^nha cung cap/), dau:pair(/^ton dau/), nhap:pair(/^nhap trong/), xuat:pair(/^xuat trong/), cuoi:pair(/^ton cuoi/)};
+  if (c.code < 0 || !c.dau || !c.nhap || !c.xuat || !c.cuoi) return {err:"File thiếu một trong các cột: Mã SKU, Tồn đầu kỳ, Nhập trong kỳ, Xuất trong kỳ, Tồn cuối kỳ."};
+  const from = dm[0], to = dm[1] || dm[0];
+  if (!to) return {err:'Không đọc được ngày báo cáo (dòng "Từ ngày ... Đến ngày ...").'};
+  const out = [], seen = new Set();
+  for (const r of rows.slice(hi + 2)) { const code = String(r[c.code] ?? "").trim(); if (!code || /^tong/.test(nrm(code))) continue;
+    const g = (p, k) => p[k] < 0 ? 0 : z(r[p[k]]);
+    const v = {code, name:String(r[c.name] ?? "").trim() || code, unit:String(r[c.unit] ?? "").trim() || "cái", group:c.group>=0 ? String(r[c.group] ?? "").trim() : "", sup:c.sup>=0 ? String(r[c.sup] ?? "").trim() : "",
+      dau:g(c.dau,"q"), dauV:g(c.dau,"v"), nhap:g(c.nhap,"q"), nhapV:g(c.nhap,"v"), xuat:g(c.xuat,"q"), xuatV:g(c.xuat,"v"), cuoi:g(c.cuoi,"q"), cuoiV:g(c.cuoi,"v")};
+    const errs = [], warns = [], it = S.items.find(i => codeKey(i.code)===codeKey(code));
+    if (seen.has(codeKey(code))) errs.push("Mã bị lặp trong file"); if (!it && role==="kho" && (v.dau || v.nhap || v.xuat || v.cuoi)) errs.push("Mã chưa có trong danh mục. Kho không thêm mã được, nhờ Thu mua hoặc Quản lý nhập file này"); seen.add(codeKey(code));
+    if (v.nhap < 0 || v.xuat < 0) errs.push("Số nhập/xuất âm");
+    if (Math.abs(v.dau + v.nhap - v.xuat - v.cuoi) > 0.01) warns.push(`Đầu + nhập − xuất (${nq(v.dau+v.nhap-v.xuat)}) khác tồn cuối ${nq(v.cuoi)}, app chỉnh theo tồn cuối`);
+    const cur = it ? it.stock : 0, adj0 = z(v.cuoi - v.nhap + v.xuat - cur), adj = Math.abs(adj0) < 0.01 ? 0 : adj0; // số lượng lưu 2 chữ số thập phân
+    if (!it && !v.dau && !v.nhap && !v.xuat && !v.cuoi) continue;
+    if (it && nrm(it.unit) !== nrm(v.unit)) warns.push(`Đơn vị trong app là "${it.unit}", file ghi "${v.unit}"`);
+    if (v.xuat && cur + adj + v.nhap < v.xuat - 1e-9 && !errs.length) warns.push("Tồn trước khi xuất không đủ, phiếu điều chỉnh đã tính bù");
+    out.push({v, it, cur, adj, errs, warns, act: errs.length ? "Lỗi" : !it ? "Thêm mới" : (adj || v.nhap || v.xuat) ? "Hạch toán" : "Không đổi"}) }
+  return {from, to, rows:out} }
+function nxtShow(res){ const box = $("#nxtPrev"), go = $("#nxtGo"); nxt = res.err ? null : res;
+  if (res.err) { box.innerHTML = `<div class="note" style="background:var(--red-soft);color:var(--red)">${esc(res.err)}</div>`; go.disabled = true; return }
+  const R = res.rows, ok = R.filter(r => r.act!=="Lỗi" && r.act!=="Không đổi"), nNew = R.filter(r => r.act==="Thêm mới").length, nAdj = ok.filter(r => r.adj).length;
+  const sum = k => R.filter(r => r.act!=="Lỗi").reduce((a,r) => a + r.v[k], 0);
+  box.innerHTML = `${res.from!==res.to?`<div class="note" style="background:var(--amber-soft,#fff4e0)">File gồm nhiều ngày (${fD(res.from)} đến ${fD(res.to)}). Các phiếu sẽ ghi ngày ${fD(res.to)}.</div>`:""}
+  ${res.dup?`<div class="note" style="background:var(--red-soft);color:var(--red)">Báo cáo ngày ${fD(res.to)} đã được hạch toán rồi. Muốn nhập lại thì Quản lý xóa các phiếu có ghi chú "${esc(nxtNote(res.to))}" trước.</div>`:""}
+  <div class="row" style="gap:6px;margin-bottom:8px">${pill([`Ngày ${fD(res.to)}`,"p-grey"])}${pill([`${ok.length} mặt hàng hạch toán`,"p-green"])}${nNew?pill([`${nNew} mã mới`,"p-blue"]):""}${nAdj?pill([`${nAdj} điều chỉnh tồn`,"p-amb"]):""}${R.some(r=>r.act==="Lỗi")?pill([`${R.filter(r=>r.act==="Lỗi").length} lỗi, bỏ qua`,"p-red"]):""}</div>
+  <div class="date" style="margin-bottom:6px">Tổng nhập ${money(sum("nhapV"))} · tổng xuất ${money(sum("xuatV"))} (giá trên file) · tồn cuối ${money(sum("cuoiV"))}</div>
+  <div class="tbl" style="max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Mã · Tên</th><th class="r">Tồn app</th><th class="r">Điều chỉnh</th><th class="r">Nhập</th><th class="r">Đơn giá nhập</th><th class="r">Xuất</th><th class="r">Tồn cuối</th><th>Kết quả</th></tr></thead><tbody>
+  ${R.filter(r => r.act!=="Không đổi").map(r => `<tr><td>${esc(r.v.code)}<div class="date">${esc(r.v.name)} · ${esc(r.v.unit)}</div></td><td class="r num">${r.it?nq(r.cur):"–"}</td><td class="r num">${r.adj?(r.adj>0?"+":"")+nq(r.adj):"–"}</td><td class="r num">${r.v.nhap?nq(r.v.nhap):"–"}</td><td class="r num">${r.v.nhap?fmt(r.v.nhapV/r.v.nhap):"–"}</td><td class="r num">${r.v.xuat?nq(r.v.xuat):"–"}</td><td class="r num">${nq(r.v.cuoi)}</td><td>${pill([r.act, r.act==="Lỗi"?"p-red":r.act==="Thêm mới"?"p-blue":"p-green"])}${[...r.errs,...r.warns].map(e => `<div class="date" style="color:${r.errs.includes(e)?"var(--red)":"var(--amber)"}">${esc(e)}</div>`).join("")}</td></tr>`).join("")}
+  </tbody></table></div>`;
+  go.disabled = !ok.length || !!res.dup }
+const nxtNote = d => `Báo cáo NXT ${fD(d)}`;
+async function nxtRead(file){ const box = $("#nxtPrev"); box.innerHTML = `<div class="date">Đang đọc file…</div>`;
+  try { if (!window.XLSX) throw new Error("Chưa tải được bộ đọc Excel, tải lại trang rồi thử lại.");
+    const wb = XLSX.read(await file.arrayBuffer(), {type:"array", cellDates:true}), ws = wb.Sheets[wb.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json(ws, {header:1, raw:true, defval:""});
+    // giữ nguyên mã có số 0 ở đầu: lấy chữ hiển thị của ô
+    Object.keys(ws).forEach(a => { if (a[0]==="!") return; const cl = ws[a]; if (cl.t==="n" && cl.w && /^0\d/.test(cl.w)) { const p = XLSX.utils.decode_cell(a); if (rows[p.r]) rows[p.r][p.c] = cl.w } });
+    const res = nxtParse(rows); res.file = file.name;
+    if (!res.err) { const {data, error} = await SB.from("phieu_kho").select("id").eq("kho_id", KHO).eq("ghi_chu", nxtNote(res.to)).limit(1); res.dup = !error && data && data.length > 0 }
+    nxtShow(res) }
+  catch (e) { nxtShow({err: "Không đọc được file: " + (e.message || e)}) } }
+function nxtApply(){ if (!nxt) return; const day = fD(nxt.to), note = nxtNote(nxt.to); let n = 0;
+  const unitP = (v, q) => q > 0 && v > 0 ? Math.round(v / q) : null;
+  for (const r of nxt.rows) { if (r.act==="Lỗi" || r.act==="Không đổi") continue; const v = r.v; let it = r.it;
+    const p0 = unitP(v.dauV, v.dau) ?? unitP(v.cuoiV, v.cuoi) ?? unitP(v.nhapV, v.nhap) ?? unitP(v.xuatV, v.xuat);
+    if (v.sup && role!=="kho") ensureSup(v.sup);
+    if (!it) { it = {id:Math.max(0,...S.items.map(i=>i.id),...(S.gone||[]).map(i=>i.id))+1, code:v.code, name:v.name, unit:v.unit, sup:v.sup ? S.sups.find(s => nrm(s.name)===nrm(v.sup)).name : "", lead:3, min:0, max:0, cycle:"Tuần", price:p0 || 0, stock:0, use30:0, lastOut:0}; S.items.push(it) }
+    else if (!it.price && p0 && role!=="kho") it.price = p0;
+    if (r.adj) S.moves.unshift({date:day, type:"dieu_chinh", itemId:it.id, qty:r.adj, ref:note, price: r.adj > 0 ? (unitP(v.dauV, v.dau) ?? p0) : null});
+    if (v.nhap) S.moves.unshift({date:day, type:"nhap", itemId:it.id, qty:v.nhap, ref:note, price:unitP(v.nhapV, v.nhap) ?? p0});
+    if (v.xuat) { S.moves.unshift({date:day, type:"xuat", itemId:it.id, qty:v.xuat, ref:note, price:null}); it.use30 += v.xuat; it.lastOut = 0 }
+    it.stock = (r.it ? r.cur : 0) + r.adj + v.nhap - v.xuat; n++ }
+  save(); closeModal(); render(); toast(`Đã hạch toán báo cáo ngày ${fD(nxt.to)}: ${n} mặt hàng`); nxt = null }
+document.addEventListener("change", e => { if (e.target.id==="nxtFile" && e.target.files[0]) nxtRead(e.target.files[0]) });
+document.addEventListener("click", e => { const t = e.target.closest("button"); if (!t) return; if (t.id==="nxtBtn") nxtForm(); else if (t.id==="nxtGo") nxtApply() });
+
 /* ---------- Kiểm tra dữ liệu: mã trùng, mã lỗi, phiếu lỗi ---------- */
 let aiChk = null;
 const codeKey = s => nrm(s).replace(/[\s\-_.\/]/g, "");
@@ -1126,7 +1200,8 @@ async function push(a, b){
       if (o.status !== p.status) await ok(SB.from("don_mua").update({trang_thai:p.status}).eq("id", p.id));
       if (p.status==="nhan" && o.status!=="nhan") for (const l of p.lines) if (l.id) await ok(SB.from("don_mua_dong").update({da_nhan:l.qty}).eq("id", l.id)) } }
   // 5. Phiếu kho mới + điều chỉnh tồn
-  const mv = b.moves.filter(m => m.id == null), rows = mv.map(m => ({loai:m.type, kho_id:KHO, hang_id:iid(m.itemId), so_luong:m.qty, ghi_chu:m.ref||null, don_mua_id:poId[m.ref]||null, ngay:vnToIso(m.date)||TODAY_ISO, tao_boi:ME.id, ...(b.priceCol && m.price!=null ? {don_gia:m.price} : {})}));
+  const rk = m => m.type==="xuat" || (m.type==="dieu_chinh" && m.qty < 0) ? 1 : 0;
+  const mv = b.moves.filter(m => m.id == null).reverse().sort((x, y) => String(vnToIso(x.date)||TODAY_ISO).localeCompare(String(vnToIso(y.date)||TODAY_ISO)) || rk(x) - rk(y)), rows = mv.map(m => ({loai:m.type, kho_id:KHO, hang_id:iid(m.itemId), so_luong:m.qty, ghi_chu:m.ref||null, don_mua_id:poId[m.ref]||null, ngay:vnToIso(m.date)||TODAY_ISO, tao_boi:ME.id, ...(b.priceCol && m.price!=null ? {don_gia:m.price} : {})}));
   for (const it of b.items) { const o = IA.get(String(it.id)), base = o ? o.stock : 0, delta = mv.filter(m => m.itemId===it.id).reduce((s,m) => s + (m.type==="xuat" ? -m.qty : m.qty), 0), diff = (+it.stock||0) - (base + delta);
     if (Math.abs(diff) > 1e-9) rows.push({loai:"dieu_chinh", kho_id:KHO, hang_id:iid(it.id), so_luong:diff, ghi_chu:o?"Điều chỉnh tồn":"Tồn đầu kỳ", tao_boi:ME.id}) }
   if (rows.length) await ok(SB.from("phieu_kho").insert(rows));
