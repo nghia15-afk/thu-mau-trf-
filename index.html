@@ -54,7 +54,7 @@ table{width:100%;border-collapse:collapse;font-size:13.5px}
 th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}
 td{padding:8px;border-bottom:1px solid var(--line);vertical-align:middle}
 td.r,th.r{text-align:right}
-tr.click{cursor:pointer} tr.click:hover td{background:var(--accent-soft)}
+tr.click,.kpi.click{cursor:pointer} .kpi.click.on{outline:2px solid var(--accent)} tr.click:hover td{background:var(--accent-soft)}
 .pill{display:inline-block;font-size:12px;font-weight:600;padding:1px 8px;border-radius:10px;white-space:nowrap}
 .p-red{background:var(--red-soft);color:var(--red)} .p-amb{background:var(--amber-soft);color:var(--amber)} .p-blue{background:var(--blue-soft);color:var(--blue)} .p-green{background:var(--green-soft);color:var(--green)} .p-grey{background:var(--bg);color:var(--muted)}
 .bar{position:relative;height:8px;background:var(--bg);border-radius:4px;min-width:110px;border:1px solid var(--line)}
@@ -148,6 +148,23 @@ const perDay = it => it.use30 / 30;
 const rop = it => Math.ceil(perDay(it) * it.lead + it.min);
 const suggest = it => { const avail = it.stock + onOrder(it); return avail <= rop(it) ? Math.max(0, it.max - avail) : 0 };
 const daysCover = it => perDay(it) > 0 ? it.stock / perDay(it) : Infinity;
+/* ---------- Hạn dùng theo nhóm bảo quản ---------- */
+const BQ = {dong_lanh:"Đông lạnh", mat:"Bảo quản mát", kho:"Hàng khô"};
+const HCFG0 = {dong_lanh:{han:730,bao:30}, mat:{han:10,bao:2}, kho:{han:90,bao:15}, mac_dinh:"mat"};
+const hcfg = () => (S && S.hcfg) || HCFG0;
+function guessBq(it){ const s = nrm((it.group||"")+" "+(it.name||""));
+  if (/dong lanh|\bdl\b|frozen|cap dong/.test(s)) return "dong_lanh";
+  if (/\bkho\b|gia vi|\bbot\b|duong|muoi|mam|dau an|\bhat\b|\bgao\b|nuoc tuong|tuong ot|\bsot\b|mi tom|\bmien\b|dong hop|\bhop\b/.test(s)) return "kho";
+  return null }
+const bqOf = it => it.bq || guessBq(it) || hcfg().mac_dinh || "mat";
+const shelf = it => +it.hn || +(hcfg()[bqOf(it)]||{}).han || 10;
+const warnDays = it => +(hcfg()[bqOf(it)]||{}).bao || 0;
+const fmtDays = n => n >= 365 && n % 365 === 0 ? `${n/365*12} tháng` : n >= 60 && n % 30 === 0 ? `${n/30} tháng` : `${n} ngày`;
+function expLots(){ if (!S.lots) return []; return S.lots.map(l => { const it = item(l.itemId); if (!it || it.gone) return null;
+  const han = l.set ? l.han : dISO(l.ngay, shelf(it)), left = dDiff(han, TODAY_ISO), w = warnDays(it);
+  return {...l, it, han, left, bq:bqOf(it), lvl: left < 0 ? 2 : left <= w ? 1 : 0} }).filter(Boolean).sort((a,b) => a.left - b.left || a.it.name.localeCompare(b.it.name)) }
+const expPill = l => l.lvl===2 ? pill([l.left===-1 ? "Hết hạn hôm qua" : `Hết hạn ${-l.left} ngày`, "p-red"]) : l.lvl===1 ? pill([l.left===0 ? "Hết hạn hôm nay" : `Còn ${l.left} ngày`, l.left <= Math.ceil(warnDays(l.it)/2) ? "p-red" : "p-amb"]) : pill([`Còn ${l.left} ngày`, "p-green"]);
+const expText = l => `${l.it.name} (${BQ[l.bq]}): lô nhập ${fD(l.ngay)} còn ${nq(l.con)} ${l.it.unit}, hạn ${fD(l.han)}${l.lvl===2 ? `, đã quá ${-l.left} ngày` : l.left===0 ? ", hết hạn hôm nay" : `, còn ${l.left} ngày`}`;
 function status(it){
   if (it.stock < it.min) return ["Dưới mức tối thiểu","p-red","r"];
   if (it.lastOut >= 60) return ["Chậm luân chuyển","p-amb","a"];
@@ -175,7 +192,7 @@ function renderNav(){
   $("#tabs").innerHTML = TABS.map(([k,t]) => {
     const nOver = S.debts.filter(overdue).length;
     const nUrg = S.items.filter(i=>suggest(i)>0&&urgent(i)).length;
-    const b = k==="sang" && nUrg ? nUrg : k==="dexuat" && nSug ? nSug : k==="don" && nWait ? nWait : k==="ncc" && nOver ? nOver : k==="ai" ? anomalies().filter(a=>a.lvl==="p-red").length : 0;
+    const b = k==="sang" && nUrg ? nUrg : k==="dexuat" && nSug ? nSug : k==="don" && nWait ? nWait : k==="ncc" && nOver ? nOver : k==="ai" ? anomalies().filter(a=>a.lvl==="p-red").length : k==="kho" ? expLots().filter(l=>l.lvl).length : 0;
     return `<button data-t="${k}" class="${k===tab?"on":""}">${t}${b?` <span class="badge">${b}</span>`:""}</button>`;
   }).join("");
   document.querySelectorAll("#roles button").forEach(b => b.classList.toggle("on", b.dataset.r === role));
@@ -194,6 +211,7 @@ V.tong = () => {
     <div class="kpi b"><b>${sug.length}</b><span>Mặt hàng cần đặt kỳ này</span></div>
     <div class="kpi a"><b>${over.length + slow.filter(s=>!over.includes(s)).length}</b><span>Tồn quá mức / chậm luân chuyển</span></div>
     <div class="kpi g"><b>${wait.length}</b><span>Đơn mua chờ duyệt</span></div>
+    ${S.lots ? (() => { const L = expLots(), x = L.filter(l => l.lvl===2).length, w = L.filter(l => l.lvl===1).length; return `<div class="kpi ${x?"r":w?"a":"g"} click" data-go="kho"><b>${x} / ${w}</b><span>Lô đã hết hạn / sắp hết hạn</span></div>` })() : ""}
     <div class="kpi r"><b>${money(S.debts.filter(overdue).reduce((a,d)=>a+d.amount-d.paid,0))}</b><span>Công nợ quá hạn (${S.debts.filter(overdue).length} khoản)</span></div>
   </div>
   <div class="grid two">
@@ -233,6 +251,7 @@ function morning(){
   const others = [
     ...S.debts.filter(overdue).map(d=>["p-red","Nợ quá hạn",`${d.sup} còn nợ ${money(d.amount-d.paid)} (${d.po}, hạn ${fD(d.due)})`]),
     ...S.debts.filter(d=>d.amount>d.paid&&d.due===TODAY_ISO).map(d=>["p-amb","Đến hạn trả hôm nay",`${d.sup} ${money(d.amount-d.paid)} (${d.po})`]),
+    ...expLots().filter(l=>l.lvl).map(l=>[l.lvl===2?"p-red":"p-amb", l.lvl===2?"Hàng đã hết hạn":"Sắp hết hạn", expText(l)]),
     ...S.items.filter(i=>i.stock>i.max).map(i=>["p-amb","Tồn vượt Max",`${i.name}: ${fmt(i.stock)}/${fmt(i.max)} ${i.unit}, tạm ngưng mua`]),
     ...S.items.filter(i=>i.lastOut>=60).map(i=>["p-amb","Chậm luân chuyển",`${i.name} không xuất ${i.lastOut} ngày, đang giữ ${money(i.stock*i.price)}`]),
     ...S.quotes.filter(q=>q.valid>=TODAY_ISO&&dDiff(q.valid,TODAY_ISO)<=7).map(q=>["p-blue","Báo giá sắp hết hạn",`${item(q.itemId).name} của ${q.sup}, hết ngày ${fD(q.valid)}`]),
@@ -286,15 +305,17 @@ V.kho = () => `<h1>Nhập / Xuất kho</h1><p class="sub">Tồn kho tự cập n
       <label>Mặt hàng<input id="mvItem" list="mvItems" autocomplete="off" placeholder="${S.items.length?"Gõ mã hoặc tên hàng để tìm":"Chưa có mặt hàng, nhập ở tab Hàng & định mức"}" required><datalist id="mvItems">${S.items.map(i=>`<option value="${i.code} · ${i.name}">Tồn ${fmt(i.stock)} ${i.unit}</option>`).join("")}</datalist><span class="date" id="mvHint"></span></label>
       <label>Số lượng<input id="mvQty" type="number" min="1" value="1" required></label>
       <label>Đơn giá (đ)<input id="mvPrice" type="number" min="0" step="any" placeholder="Tự tính theo FIFO" disabled><span class="date" id="mvAmt"></span></label>
+      <label id="mvExpL" hidden>Hạn dùng<input id="mvExp" type="date" data-auto="1"><span class="date" id="mvExpH"></span></label>
       <div id="mvFifo" class="date" style="grid-column:1/-1"></div>
       <label>Ghi chú / bộ phận nhận<input id="mvRef" placeholder="VD: Xưởng bánh ca chiều"></label>
       <button class="btn pri" type="submit">Lưu phiếu</button>
     </form>
     <div class="row" style="margin-top:12px"><button class="btn" data-imp="pk">Nhập nhiều phiếu từ file Excel/CSV</button><span class="date">Mỗi dòng trong file là một phiếu nhập hoặc xuất.</span></div>
     ${role!=="mua"?`<div class="row" style="margin-top:8px"><button class="btn pri" id="nxtBtn">Nhập báo cáo Nhập - Xuất - Tồn cuối ngày</button><span class="date">File "Tổng hợp nhập xuất tồn kho" từ phần mềm bán hàng. App tự ghi phiếu nhập, xuất và điều chỉnh tồn.</span></div>`:""}</div>
+  ${expCard()}
   <div class="card tbl"><div class="row" style="justify-content:space-between;align-items:baseline"><h2>Lịch sử phiếu</h2>${role==="ql"?`<button class="btn sm" id="mvLog">Xem lịch sử sửa/xóa</button>`:""}</div>
   ${S.priceCol===false?`<div class="note" style="background:var(--red-soft);color:var(--red)">Máy chủ chưa có cột đơn giá cho phiếu kho, giá sẽ không được lưu. Quản lý chạy file SQL bổ sung "don-gia-phieu-kho" trong Supabase.</div>`:""}<p class="date" style="margin:0 0 8px">Giá phiếu xuất tính theo FIFO: lấy giá lô nhập cũ nhất còn hàng trước. Ghi, sửa hoặc xóa phiếu có ngày lùi về trước thì giá các phiếu xuất sau đó tự tính lại. Phiếu do bạn ghi sửa hoặc xóa được trong 24 giờ. Quá 24 giờ, hoặc phiếu nhận hàng theo đơn mua, thì nhờ Quản lý.</p><table><thead><tr><th>Ngày</th><th>Loại</th><th>Mặt hàng</th><th class="r">SL</th><th class="r">Đơn giá</th><th class="r">Thành tiền</th><th>Tham chiếu</th><th></th></tr></thead><tbody>
-  ${[...S.moves].sort((a,b) => { const k = d => String(d||"").split("/").reverse().join(""); return k(b.date).localeCompare(k(a.date)) || (b.id??1e12)-(a.id??1e12) }).map(m => `<tr><td class="num">${m.date}</td><td>${m.type==="nhap"?pill(["Nhập","p-green"]):pill(["Xuất","p-grey"])}</td><td>${(item(m.itemId)||{name:"?"}).name}</td><td class="r num">${nq(m.qty)}</td><td class="r num">${m.price!=null?fmt(m.price):`<span class="date">–</span>`}</td><td class="r num">${m.price!=null?fmt(m.qty*m.price):`<span class="date">–</span>`}</td><td>${m.ref||""}</td><td style="white-space:nowrap">${canEditMove(m)?`<button class="btn sm" data-mvedit="${m.id}">Sửa</button> <button class="btn sm" data-mvdel="${m.id}">Xóa</button>`:""}</td></tr>`).join("")}
+  ${[...S.moves].sort((a,b) => { const k = d => String(d||"").split("/").reverse().join(""); return k(b.date).localeCompare(k(a.date)) || (b.id??1e12)-(a.id??1e12) }).map(m => `<tr><td class="num">${m.date}</td><td>${m.type==="nhap"?pill(["Nhập","p-green"]):pill(["Xuất","p-grey"])}</td><td>${(item(m.itemId)||{name:"?"}).name}</td><td class="r num">${nq(m.qty)}</td><td class="r num">${m.price!=null?fmt(m.price):`<span class="date">–</span>`}</td><td class="r num">${m.price!=null?fmt(m.qty*m.price):`<span class="date">–</span>`}</td><td>${m.ref||""}${m.exp?`<div class="date">Hạn ${fD(m.exp)}</div>`:""}</td><td style="white-space:nowrap">${canEditMove(m)?`<button class="btn sm" data-mvedit="${m.id}">Sửa</button> <button class="btn sm" data-mvdel="${m.id}">Xóa</button>`:""}</td></tr>`).join("")}
   </tbody></table></div>`;
 
 const supOpts = (cur, price) => { const has = S.sups.some(s => s.name===cur);
@@ -413,14 +434,14 @@ function payForm(d){
 /* ---------- Nhập từ file ---------- */
 const IMP = {
   pk:{title:"phiếu nhập/xuất kho", sheet:"phieu kho", cols:[
-    {k:"date",h:"Ngày",t:"d"},{k:"kind",h:"Loại phiếu",req:1},{k:"code",h:"Mã hàng",req:1},{k:"qty",h:"Số lượng",t:"q",req:1},{k:"price",h:"Đơn giá",t:"n"},{k:"ref",h:"Ghi chú"}]},
+    {k:"date",h:"Ngày",t:"d"},{k:"kind",h:"Loại phiếu",req:1},{k:"code",h:"Mã hàng",req:1},{k:"qty",h:"Số lượng",t:"q",req:1},{k:"price",h:"Đơn giá",t:"n"},{k:"exp",h:"Hạn dùng",t:"d"},{k:"ref",h:"Ghi chú"}]},
   ct:{title:"công thức thành phẩm", sheet:"cong thuc", cols:[
     {k:"fcode",h:"Mã thành phẩm",req:1},{k:"fname",h:"Tên thành phẩm"},{k:"funit",h:"Đơn vị thành phẩm"},{k:"yield",h:"Sản lượng mỗi mẻ",t:"q"},
     {k:"code",h:"Mã nguyên liệu",req:1},{k:"qty",h:"Số lượng",t:"q",req:1},{k:"du",h:"Đơn vị dùng"},{k:"conv",h:"Quy đổi",t:"q"},
     {k:"other",h:"Chi phí khác mỗi mẻ",t:"n"},{k:"loss",h:"Hao hụt (%)",t:"q"},{k:"lb",h:"Lợi nhuận bán buôn (%)",t:"q"},{k:"ll",h:"Lợi nhuận bán lẻ (%)",t:"q"}]},
   hang:{title:"hàng hóa & định mức", sheet:"hang hoa", cols:[
     {k:"code",h:"Mã hàng",req:1},{k:"name",h:"Tên hàng"},{k:"unit",h:"Đơn vị tính"},{k:"sup",h:"Nhà cung cấp chính"},{k:"price",h:"Đơn giá",t:"n"},
-    {k:"stock",h:"Tồn đầu kỳ",t:"n"},{k:"min",h:"Min",t:"n"},{k:"max",h:"Max",t:"n"},{k:"lead",h:"Thời gian giao (ngày)",t:"n"},{k:"cycle",h:"Chu kỳ mua"}],
+    {k:"stock",h:"Tồn đầu kỳ",t:"n"},{k:"min",h:"Min",t:"n"},{k:"max",h:"Max",t:"n"},{k:"lead",h:"Thời gian giao (ngày)",t:"n"},{k:"cycle",h:"Chu kỳ mua"},{k:"bq",h:"Bảo quản"},{k:"hn",h:"Hạn dùng (ngày)",t:"n"}],
     demo:[["Mã hàng","Tên hàng","Đơn vị tính","Nhà cung cấp chính","Đơn giá","Tồn đầu kỳ","Min","Max","Thời gian giao (ngày)","Chu kỳ mua"],
       ["NL-008","Bột năng","bao 25kg","Phú Gia Food","380.000",6,4,12,7,"Tháng"],["NL-001","","","","","",25,70,"",""],["NL-009","Muối tinh","bao 50kg","","",3,10,5,3,"Tuần"],["","Vani","chai","","","","","","",""]]},
   ncc:{title:"nhà cung cấp", sheet:"nha cung cap", cols:[
@@ -431,6 +452,7 @@ const IMP = {
     demo:[["Mã hàng","Nhà cung cấp","Đơn giá","Ngày báo giá","Hiệu lực đến"],["NL-005","Sữa Long Thành","372.000","25/11/2026","31/12/2026"],["NL-001","Interflour Việt Nam","398.000","27/11/2026","15/01/2027"],["NL-099","Phú Gia Food","50.000","","31/12/2026"],["NL-002","Đường Biên Hòa","","","31/12/2026"]]}
 };
 const nrm = s => String(s??"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/đ/g,"d").replace(/\*/g,"").replace(/\s+/g," ").trim();
+const bqKey = t => { const k = nrm(t); return /dong|frozen/.test(k) ? "dong_lanh" : /mat|lanh|tuoi|chill/.test(k) ? "mat" : /kho|dry/.test(k) ? "kho" : null };
 const nbase = s => nrm(s).replace(/\s*\(.*?\)\s*/g,"").trim();
 function cellNum(v){ if (v===""||v==null) return null; if (typeof v==="number") return v; const s=String(v).replace(/[\s.,đ]/g,""); return s===""||isNaN(+s) ? NaN : +s }
 function cellQty(v){ if (v===""||v==null) return null; if (typeof v==="number") return v; let s = String(v).trim().replace(/[\s%đ]/g,""); if (s==="") return null;
@@ -467,9 +489,11 @@ function analyse(type, rows){
     let act = "Thêm mới", key = "";
     if (type==="hang") { key = v.code; const ex = v.code && S.items.find(i => nrm(i.code)===nrm(v.code));
       if (ex) act = "Cập nhật"; else { if (!v.name) errs.push("Mặt hàng mới cần Tên hàng"); if (v.min==null||v.max==null) errs.push("Mặt hàng mới cần Min và Max") }
-      const mn = v.min ?? ex?.min, mx = v.max ?? ex?.max; if (mn!=null && mx!=null && mx<=mn) errs.push("Max phải lớn hơn Min");
+      const mn = v.min ?? ex?.min, mx = v.max ?? ex?.max; if ((v.min!=null || v.max!=null || !ex) && mn!=null && mx!=null && mx<=mn) errs.push("Max phải lớn hơn Min");
       if (v.cycle) { const c=nrm(v.cycle); v.cycle = c.startsWith("tuan") ? "Tuần" : c.startsWith("thang") ? "Tháng" : (warns.push("Chu kỳ không rõ, dùng Tuần"), "Tuần") }
-      if (v.sup && !S.sups.some(s => nrm(s.name)===nrm(v.sup))) warns.push("NCC chưa có, sẽ tạo mới") }
+      if (v.sup && !S.sups.some(s => nrm(s.name)===nrm(v.sup))) warns.push("NCC chưa có, sẽ tạo mới");
+      if (v.bq) { const b = bqKey(v.bq); if (b) v.bq = b; else { errs.push("Bảo quản phải là Đông lạnh, Mát hoặc Khô"); v.bq = null } }
+      if (v.hn!=null && v.hn<=0) errs.push("Hạn dùng (ngày) phải lớn hơn 0") }
     if (type==="ncc") { key = v.name; if (v.name && S.sups.some(s => nrm(s.name)===nrm(v.name))) act = "Cập nhật" }
     if (type==="bg") { key = v.code; const it = v.code && S.items.find(i => nrm(i.code)===nrm(v.code));
       if (v.code && !it) errs.push("Mã hàng chưa có trong danh mục"); v.itemId = it?.id;
@@ -483,6 +507,7 @@ function analyse(type, rows){
       if (v.kind==="xuat") { if (v.price!=null) warns.push("Phiếu xuất tính giá theo FIFO, bỏ qua đơn giá trong file"); v.price = null }
       else { if (v.price!=null && v.price<0) errs.push("Đơn giá không được âm"); if (v.price==null && it && it.price) { v.price = it.price; warns.push("Chưa có đơn giá, lấy giá danh mục") } }
       if (v.date && v.date > TODAY_ISO) errs.push("Ngày ở tương lai");
+      if (v.exp) { if (v.kind==="xuat") { warns.push("Phiếu xuất không cần hạn dùng, bỏ qua"); v.exp = null } else if (v.exp < (v.date || TODAY_ISO)) errs.push("Hạn dùng trước ngày nhập") }
       act = v.kind==="nhap" ? "Nhập" : "Xuất";
       if (it && v.kind && v.qty>0 && !errs.length) { run[it.id] = run[it.id] ?? it.stock;
         if (v.kind==="xuat" && v.qty > run[it.id]) errs.push(`Không đủ hàng: tồn chỉ còn ${fmt(run[it.id])}`);
@@ -519,12 +544,12 @@ function showPreview(res){
   if (res.err) { box.innerHTML = `<div class="note" style="background:var(--red-soft);color:var(--red)">${res.err}</div>`; go.disabled = true; imp.rows = null; return }
   imp.rows = res.rows; const ok = res.rows.filter(r => r.act!=="Lỗi"), nNew = ok.filter(r=>r.act==="Thêm mới").length, nUp = ok.length-nNew, nErr = res.rows.length-ok.length;
   const isPk = imp.type==="pk", nIn = ok.filter(r=>r.act==="Nhập").length;
-  const pick = {hang:["code","name","unit","stock","min","max","lead","cycle"], ct:["fcode","fname","yield","code","qty","du","conv"]}[imp.type]; const shown = IMP[imp.type].cols.filter(c => !pick || pick.includes(c.k));
+  const pick = {hang:["code","name","unit","stock","min","max","lead","cycle","bq","hn"], ct:["fcode","fname","yield","code","qty","du","conv"]}[imp.type]; const shown = IMP[imp.type].cols.filter(c => !pick || pick.includes(c.k));
   if (imp.type==="ct") shown.splice(4, 0, {k:"iname",h:"Tên nguyên liệu"});
   if (isPk) shown.splice(3, 0, {k:"name",h:"Tên hàng"});
   box.innerHTML = (imp.fromImg ? `<div class="note" style="background:var(--amber-soft,#fff4e0)">Dữ liệu dưới đây do AI đọc từ <b>${esc(imp.fromImg)}</b>. Hãy so lại với ảnh, nhất là số lượng và mã hàng. Dòng sai thì sửa trong ảnh hoặc file rồi nhập lại.</div>` : "") + `<div class="row" style="gap:6px;margin-bottom:8px">${pill([`${res.rows.length} dòng`,"p-grey"])}${isPk ? pill([`${nIn} phiếu nhập`,"p-green"])+pill([`${ok.length-nIn} phiếu xuất`,"p-blue"]) : pill([`${nNew} thêm mới`,"p-green"])+pill([`${nUp} cập nhật`,"p-blue"])}${nErr?pill([`${nErr} lỗi, sẽ bỏ qua`,"p-red"]):""}</div>
   <div class="tbl" style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Dòng</th>${shown.map(c=>`<th>${c.h}</th>`).join("")}<th>Kết quả</th></tr></thead><tbody>
-  ${res.rows.map(r=>`<tr><td class="num">${r.line}</td>${shown.map(c=>{const x=r.v[c.k]; return `<td class="${c.t?"num":""}">${x==null?`<span class="date">${c.k==="date"&&isPk?"hôm nay":"–"}</span>`:c.t==="n"?fmt(x):c.t==="q"?nq(x):c.t==="d"?fD(x):c.k==="kind"?(x==="nhap"?"Nhập":"Xuất"):x}</td>`}).join("")}<td>${pill([r.act, r.act==="Lỗi"?"p-red":(r.act==="Cập nhật"||r.act==="Xuất")?"p-blue":"p-green"])}${[...r.errs,...r.warns].map(e=>`<div class="date" style="color:${r.errs.includes(e)?"var(--red)":"var(--amber)"}">${e}</div>`).join("")}</td></tr>`).join("")}
+  ${res.rows.map(r=>`<tr><td class="num">${r.line}</td>${shown.map(c=>{const x=r.v[c.k]; return `<td class="${c.t?"num":""}">${x==null?`<span class="date">${c.k==="date"&&isPk?"hôm nay":"–"}</span>`:c.t==="n"?fmt(x):c.t==="q"?nq(x):c.t==="d"?fD(x):c.k==="kind"?(x==="nhap"?"Nhập":"Xuất"):c.k==="bq"?BQ[x]||x:x}</td>`}).join("")}<td>${pill([r.act, r.act==="Lỗi"?"p-red":(r.act==="Cập nhật"||r.act==="Xuất")?"p-blue":"p-green"])}${[...r.errs,...r.warns].map(e=>`<div class="date" style="color:${r.errs.includes(e)?"var(--red)":"var(--amber)"}">${e}</div>`).join("")}</td></tr>`).join("")}
   </tbody></table></div>`;
   go.disabled = !ok.length; go.textContent = ok.length ? `Nhập ${ok.length} dòng hợp lệ` : "Không có dòng hợp lệ";
 }
@@ -535,16 +560,20 @@ let fifoLots = null, fifoFor = null;
 function fifoCost(lots, q, base){ let need = q, cost = 0; for (const l of lots||[]) { const t = Math.min(need, +l.con); cost += t * +l.gia; need -= t; if (need <= 0) break } if (need > 0) cost += need * (base||0); return q > 0 ? cost / q : 0 }
 function mvCalc(){ const it = findItem($("#mvItem")?.value || ""), xuat = $("#mvType")?.value === "xuat", pi = $("#mvPrice"), a = $("#mvAmt"), f = $("#mvFifo"), q = +$("#mvQty").value || 0; if (!pi) return;
   pi.disabled = xuat; pi.placeholder = xuat ? "Tự tính theo FIFO" : "Theo giá danh mục"; if (xuat) pi.value = "";
+  const el = $("#mvExpL"), ex = $("#mvExp"), eh = $("#mvExpH");
+  if (el) { el.hidden = xuat || !S.hanOn; if (!xuat && it) { if (ex.dataset.auto === "1") ex.value = dISO(TODAY_ISO, shelf(it)); eh.textContent = `${BQ[bqOf(it)]}${it.bq?"":" (tự nhận theo tên/nhóm hàng)"}: hạn ${fmtDays(shelf(it))}. Sửa nếu bao bì ghi khác.` } else if (eh) eh.textContent = "" }
   if (f) f.innerHTML = "";
   if (xuat && it) { const key = it.id + "|" + KHO;
     if (fifoFor !== key) { fifoFor = key; fifoLots = null; SB.rpc("fifo_lo_con", {p_hang: it.id, p_kho: KHO}).then(r => { if (fifoFor === key) { fifoLots = r.error ? false : r.data || []; mvCalc() } }, () => {}) }
     if (fifoLots === false) { if (a) a.textContent = "Máy chủ chưa có chức năng FIFO, hãy chạy file SQL bổ sung."; return }
     if (!fifoLots) { if (a) a.textContent = "Đang tính giá FIFO…"; return }
     const pr = fifoCost(fifoLots, q, it.price); if (a) a.textContent = q ? `Giá xuất FIFO dự tính: ${fmt(pr)} đ · Thành tiền: ${fmt(pr*q)} đ` : "";
-    if (f) f.innerHTML = fifoLots.length ? `Xuất lô cũ trước (FIFO): ${fifoLots.slice(0,4).map((l,k) => `<b>${k===0?"lô ":""}${fD(String(l.ngay).slice(0,10))}</b> còn ${nq(l.con)} × ${fmt(l.gia)} đ`).join(" → ")}${fifoLots.length>4?" …":""}` : "Chưa có lô nhập nào còn hàng.";
+    const xl = expLots().filter(l => l.itemId===it.id), bad = xl.filter(l => l.lvl===2);
+    const xh = xl.length ? ` <div style="margin-top:4px">${bad.length ? `<b style="color:var(--red)">Có ${bad.length} lô đã hết hạn (${nq(bad.reduce((a,l)=>a+l.con,0))} ${it.unit}), kiểm tra trước khi xuất.</b> ` : ""}Lô hết hạn sớm nhất: nhập ${fD(xl[0].ngay)}, hạn ${fD(xl[0].han)} ${expPill(xl[0])}</div>` : "";
+    if (f) f.innerHTML = (fifoLots.length ? `Xuất lô cũ trước (FIFO): ${fifoLots.slice(0,4).map((l,k) => `<b>${k===0?"lô ":""}${fD(String(l.ngay).slice(0,10))}</b> còn ${nq(l.con)} × ${fmt(l.gia)} đ`).join(" → ")}${fifoLots.length>4?" …":""}` : "Chưa có lô nhập nào còn hàng.") + xh;
     return }
   const pr = pi.value === "" ? (it ? it.price : 0) : +pi.value; if (a) a.textContent = pr && q ? `Thành tiền: ${fmt(q*pr)} đ` : "" }
-document.addEventListener("input", e => { if (!["mvItem","mvQty","mvPrice"].includes(e.target.id)) return; const it = findItem($("#mvItem").value), h = $("#mvHint");
+document.addEventListener("input", e => { if (e.target.id==="mvExp") { e.target.dataset.auto = e.target.value ? "0" : "1"; return } if (!["mvItem","mvQty","mvPrice"].includes(e.target.id)) return; const it = findItem($("#mvItem").value), h = $("#mvHint");
   if (e.target.id==="mvItem") { if (h) h.textContent = it ? `Tồn hiện tại: ${fmt(it.stock)} ${it.unit}` : ""; if (it && it.price && $("#mvType").value==="nhap") $("#mvPrice").value = it.price }
   mvCalc() });
 document.addEventListener("change", e => { if (e.target.id==="mvType") { const it = findItem($("#mvItem").value); if (e.target.value==="nhap" && it && it.price) $("#mvPrice").value = it.price; mvCalc() } });
@@ -553,13 +582,13 @@ function applyImport(){
   const ok = imp.rows.filter(r => r.act!=="Lỗi"); if (imp.type==="ct") return applyRecipes(ok); const set = (o,v) => Object.entries(v).forEach(([k,x]) => { if (x!=null && k!=="itemId") o[k]=x });
   ok.forEach(({v}) => {
     if (imp.type==="hang") { ensureSup(v.sup); const ex = S.items.find(i => nrm(i.code)===nrm(v.code));
-      if (ex) set(ex, v); else S.items.push({id:Math.max(0,...S.items.map(i=>i.id))+1, code:v.code, name:v.name, unit:v.unit||"", sup:v.sup||"", price:v.price||0, stock:v.stock||0, min:v.min, max:v.max, lead:v.lead??3, cycle:v.cycle||"Tuần", use30:0, lastOut:0}) }
+      if (ex) set(ex, v); else S.items.push({id:Math.max(0,...S.items.map(i=>i.id))+1, code:v.code, name:v.name, unit:v.unit||"", sup:v.sup||"", price:v.price||0, stock:v.stock||0, min:v.min, max:v.max, lead:v.lead??3, cycle:v.cycle||"Tuần", bq:v.bq||"", hn:v.hn||null, use30:0, lastOut:0}) }
     if (imp.type==="ncc") { const ex = S.sups.find(s => nrm(s.name)===nrm(v.name));
       if (ex) { const {name,...rest}=v; set(ex, rest) } else S.sups.push({id:Math.max(0,...S.sups.map(x=>x.id))+1, name:v.name, contact:v.contact||"", phone:v.phone||"", terms:v.terms??30, limit:v.limit??0}) }
     if (imp.type==="bg") { ensureSup(v.sup); const sup = S.sups.find(s=>nrm(s.name)===nrm(v.sup)).name;
       S.quotes.push({id:Math.max(0,...S.quotes.map(q=>q.id))+1, itemId:v.itemId, sup, price:v.price, date:v.date||TODAY_ISO, valid:v.valid}) }
     if (imp.type==="pk") { const it = item(v.itemId); it.stock += v.kind==="nhap" ? v.qty : -v.qty; if (v.kind==="xuat") { it.use30 += v.qty; it.lastOut = 0 }
-      S.moves.unshift({date:(v.date||TODAY_ISO).split("-").reverse().join("/"), type:v.kind, itemId:it.id, qty:v.qty, price:v.price??null, ref:v.ref||(imp.fromImg?"Nhập từ ảnh":"Nhập từ file")}) }
+      S.moves.unshift({date:(v.date||TODAY_ISO).split("-").reverse().join("/"), type:v.kind, itemId:it.id, qty:v.qty, price:v.price??null, exp:v.exp||null, ref:v.ref||(imp.fromImg?"Nhập từ ảnh":"Nhập từ file")}) }
   });
   save(); closeModal(); render(); toast(imp.type==="pk" ? `Đã ghi ${ok.length} phiếu nhập/xuất kho` : `Đã nhập ${ok.length} dòng ${IMP[imp.type].title}`);
 }
@@ -619,6 +648,8 @@ function itemForm(it){
     <label>Thời gian giao (ngày)<input id="fLead" type="number" min="0" value="${it.lead}"></label>
     <label>Chu kỳ mua<select id="fCycle"><option${it.cycle==="Tuần"?" selected":""}>Tuần</option><option${it.cycle==="Tháng"?" selected":""}>Tháng</option></select></label>
     <label>Đơn giá (đ)<input id="fPrice" type="number" min="0" value="${it.price}"></label>
+    ${S.hanOn?`<label>Nhóm bảo quản<select id="fBq"><option value="">Tự nhận (${BQ[guessBq(it)||hcfg().mac_dinh]})</option>${Object.entries(BQ).map(([k,t])=>`<option value="${k}"${it.bq===k?" selected":""}>${t}</option>`).join("")}</select></label>
+    <label>Hạn dùng riêng (ngày)<input id="fHn" type="number" min="1" value="${it.hn??""}" placeholder="Theo nhóm: ${(hcfg()[bqOf(it)]||{}).han}"></label>`:""}
     ${n?`<label>Tồn đầu kỳ<input id="fStock" type="number" min="0" value="0"></label>`:""}
     <p id="fErr" style="color:var(--red);grid-column:1/-1;margin:0" hidden></p>
     <div class="row" style="grid-column:1/-1;justify-content:flex-end"><button type="button" class="btn" data-close>Đóng</button><button class="btn pri" type="submit">Lưu</button></div>
@@ -628,6 +659,7 @@ function itemForm(it){
     const min=+$("#fMin").value, max=+$("#fMax").value;
     if (max <= min) { const er=$("#fErr"); er.textContent="Mức Max phải lớn hơn Min, để app tính được số lượng nên mua."; er.hidden=false; return }
     Object.assign(it,{code:$("#fCode").value,name:$("#fName").value,unit:$("#fUnit").value,sup:$("#fSup").value,min,max,lead:+$("#fLead").value,cycle:$("#fCycle").value,price:+$("#fPrice").value});
+    if ($("#fBq")) Object.assign(it, {bq:$("#fBq").value, hn:+$("#fHn").value > 0 ? +$("#fHn").value : null});
     if (n){ it.id=Math.max(...S.items.map(i=>i.id))+1; it.stock=+$("#fStock").value; S.items.push(it) }
     save(); closeModal(); render(); toast("Đã lưu mặt hàng");
   };
@@ -663,7 +695,7 @@ function receiveForm(p){
 }
 
 document.addEventListener("click", e => {
-  const t = e.target.closest("button,tr.click"); if (!t) { if (e.target.id==="modal") closeModal(); return }
+  const t = e.target.closest("button,tr.click,.kpi[data-go]"); if (!t) { if (e.target.id==="modal") closeModal(); return }
   const d = t.dataset;
   if (aiClick(t, d)) return;
   if (d.t) { tab=d.t; render(); window.scrollTo(0,0) }
@@ -712,6 +744,7 @@ document.addEventListener("input", e => {
   if (e.target.classList.contains("sg-ck")) sgTotal();
 });
 document.addEventListener("change", e => { if (e.target.classList.contains("sg-ck")) sgTotal(); if ((e.target.id==="impFile" || e.target.id==="impCam") && e.target.files[0]) readFile(e.target.files[0]) });
+let confirmExp = false;
 document.addEventListener("submit", e => {
   if (e.target.id === "cfgForm") { e.preventDefault(); S.cfg.time=$("#cTime").value||"07:30"; S.cfg.to.forEach((r,k)=>r.on=$("#to"+k).checked); S.cfg.skip=$("#cSkip").checked; save(); render(); toast("Đã lưu. Báo cáo sẽ gửi lúc "+S.cfg.time+" mỗi sáng"); return }
   if (e.target.id !== "mvForm") return; e.preventDefault();
@@ -721,7 +754,9 @@ document.addEventListener("submit", e => {
   if (type==="xuat" && q>it.stock) { toast(`Không đủ hàng: tồn ${it.name} chỉ còn ${fmt(it.stock)}`); return }
   it.stock += type==="nhap"?q:-q; if(type==="xuat"){ it.use30+=q; it.lastOut=0 }
   const pv = $("#mvPrice").value, price = type==="xuat" ? null : pv === "" ? (it.price || null) : +pv; if (price != null && price < 0) return toast("Đơn giá không được âm"); fifoFor = null;
-  S.moves.unshift({date:TODAY,type,itemId:it.id,qty:q,ref:$("#mvRef").value,price});
+  const exE = $("#mvExp"), exp = type==="nhap" && exE && exE.value && exE.dataset.auto==="0" ? exE.value : null;
+  if (exp && exp < TODAY_ISO && !confirmExp) { confirmExp = true; return toast("Hạn dùng đã qua. Bấm Lưu lần nữa nếu đúng là hàng đã hết hạn.") } confirmExp = false;
+  S.moves.unshift({date:TODAY,type,itemId:it.id,qty:q,ref:$("#mvRef").value,price,exp});
   save(); render(); toast((type==="nhap"?"Đã nhập ":"Đã xuất ")+fmt(q)+" "+it.unit+" "+it.name);
 });
 document.addEventListener("keydown", e => { if (e.key==="Escape") closeModal() });
@@ -945,7 +980,7 @@ function nxtApply(){ if (!nxt) return; const day = fD(nxt.to), note = nxtNote(nx
   for (const r of nxt.rows) { if (r.act==="Lỗi" || r.act==="Không đổi") continue; const v = r.v; let it = r.it;
     const p0 = unitP(v.dauV, v.dau) ?? unitP(v.cuoiV, v.cuoi) ?? unitP(v.nhapV, v.nhap) ?? unitP(v.xuatV, v.xuat);
     if (v.sup && role!=="kho") ensureSup(v.sup);
-    if (!it) { it = {id:Math.max(0,...S.items.map(i=>i.id),...(S.gone||[]).map(i=>i.id))+1, code:v.code, name:v.name, unit:v.unit, sup:v.sup ? S.sups.find(s => nrm(s.name)===nrm(v.sup)).name : "", lead:3, min:0, max:0, cycle:"Tuần", price:p0 || 0, stock:0, use30:0, lastOut:0}; S.items.push(it) }
+    if (!it) { it = {id:Math.max(0,...S.items.map(i=>i.id),...(S.gone||[]).map(i=>i.id))+1, code:v.code, name:v.name, unit:v.unit, sup:v.sup ? S.sups.find(s => nrm(s.name)===nrm(v.sup)).name : "", lead:3, min:0, max:0, cycle:"Tuần", price:p0 || 0, stock:0, use30:0, lastOut:0, group:v.group||"", bq:"", hn:null}; S.items.push(it) }
     else if (!it.price && p0 && role!=="kho") it.price = p0;
     if (r.adj) S.moves.unshift({date:day, type:"dieu_chinh", itemId:it.id, qty:r.adj, ref:note, price: r.adj > 0 ? (unitP(v.dauV, v.dau) ?? p0) : null});
     if (v.nhap) S.moves.unshift({date:day, type:"nhap", itemId:it.id, qty:v.nhap, ref:note, price:unitP(v.nhapV, v.nhap) ?? p0});
@@ -954,6 +989,50 @@ function nxtApply(){ if (!nxt) return; const day = fD(nxt.to), note = nxtNote(nx
   save(); closeModal(); render(); toast(`Đã hạch toán báo cáo ngày ${fD(nxt.to)}: ${n} mặt hàng`); nxt = null }
 document.addEventListener("change", e => { if (e.target.id==="nxtFile" && e.target.files[0]) nxtRead(e.target.files[0]) });
 document.addEventListener("click", e => { const t = e.target.closest("button"); if (!t) return; if (t.id==="nxtBtn") nxtForm(); else if (t.id==="nxtGo") nxtApply() });
+
+/* ---------- Hạn dùng: thẻ ở tab Nhập/Xuất và cài đặt ---------- */
+let expAll = false, expBq = "", hanQ = "";
+function expCard(){
+  if (!S.hanOn) return `<div class="card" style="margin-bottom:12px"><h2>Hạn dùng</h2><div class="note" style="background:var(--red-soft);color:var(--red);margin:0">Máy chủ chưa có chức năng hạn dùng. Quản lý chạy file SQL "bo-sung-han-dung.sql" trong Supabase (SQL Editor), rồi tải lại trang.</div></div>`;
+  const L = expLots(), c = hcfg(), cnt = (k, v) => L.filter(l => l.bq===k && l.lvl===v).length;
+  const rows = L.filter(l => (expAll || l.lvl) && (!expBq || l.bq===expBq)), lim = rows.slice(0, 200);
+  return `<div class="card" style="margin-bottom:12px"><div class="row" style="justify-content:space-between;align-items:baseline"><h2>Hạn dùng theo lô</h2><button class="btn sm" id="hanCfg">Cài đặt hạn dùng</button></div>
+  <p class="date" style="margin:0 0 10px;max-width:80ch">Mỗi lần nhập là một lô. Hạn dùng = ngày nhập + số ngày hạn của nhóm bảo quản (hoặc số ngày riêng của mặt hàng), trừ khi phiếu nhập ghi hạn cụ thể. Hàng xuất trừ vào lô nhập cũ nhất trước. Mỗi nhóm có mức báo trước riêng.</p>
+  <div class="grid kpis">${Object.keys(BQ).map(k => { const x = cnt(k, 2), w = cnt(k, 1); return `<div class="kpi ${x?"r":w?"a":"g"} click${expBq===k?" on":""}" data-expbq="${expBq===k?"":k}" title="Bấm để lọc"><b>${x} / ${w}</b><span>${BQ[k]}: đã hết / sắp hết hạn · hạn ${fmtDays(c[k].han)}, báo trước ${c[k].bao} ngày</span></div>` }).join("")}</div>
+  <div class="row" style="margin:10px 0 6px"><label style="display:flex;gap:6px;align-items:center;font-size:14px;color:var(--ink)"><input type="checkbox" id="expAll" ${expAll?"checked":""} style="width:auto">Xem cả lô còn hạn</label>${expBq?`<button class="btn sm" data-expbq="">Bỏ lọc: ${BQ[expBq]}</button>`:""}</div>
+  ${rows.length ? `<div class="tbl" style="max-height:420px;overflow:auto"><table><thead><tr><th>Mặt hàng</th><th>Bảo quản</th><th>Lô nhập ngày</th><th class="r">Còn lại</th><th>Hạn dùng</th><th>Tình trạng</th></tr></thead><tbody>
+  ${lim.map(l => `<tr><td style="min-width:160px">${esc(l.it.name)}<div class="date">${esc(l.it.code)}</div></td><td>${BQ[l.bq]}${l.it.bq?"":`<div class="date">tự nhận</div>`}</td><td class="num">${fD(l.ngay)}</td><td class="r num">${nq(l.con)} <span class="date">${esc(l.it.unit)}</span></td><td class="num">${fD(l.han)}${l.set?"":`<div class="date">tự tính</div>`}</td><td>${expPill(l)}</td></tr>`).join("")}
+  </tbody></table></div>${rows.length > lim.length ? `<p class="date">Đang hiện 200/${rows.length} lô.</p>` : ""}` : `<div class="date">${expAll ? "Chưa có lô nào còn hàng." : "Không có lô nào hết hạn hoặc sắp hết hạn."}</div>`}</div>` }
+function hanForm(){ const c = hcfg(), q = role==="ql" ? "" : "disabled", ed = role==="kho" ? "disabled" : "";
+  const groups = [...new Set(S.items.map(i => i.group).filter(Boolean))].sort();
+  modal(`<h2>Cài đặt hạn dùng</h2><p class="sub">Mỗi nhóm bảo quản có số ngày hạn mặc định và mức báo trước riêng. Mặt hàng nào hạn khác (ví dụ hàng mát 5 ngày hay 15 ngày) thì ghi số ngày riêng ở bảng dưới.${role==="ql"?"":" Chỉ Quản lý sửa được mức của nhóm."}${role==="kho"?" Thu mua hoặc Quản lý gán nhóm cho mặt hàng.":""}</p>
+  <form id="hanForm"><div class="tbl"><table><thead><tr><th>Nhóm bảo quản</th><th class="r">Hạn (ngày)</th><th class="r">Báo trước</th></tr></thead><tbody>
+  ${Object.entries(BQ).map(([k,t]) => `<tr><td>${t}</td><td class="r"><input class="num" type="number" min="1" id="hh_${k}" value="${c[k].han}" style="width:90px" ${q}></td><td class="r"><input class="num" type="number" min="0" id="hb_${k}" value="${c[k].bao}" style="width:90px" ${q}></td></tr>`).join("")}
+  </tbody></table></div>
+  <label style="display:block;margin:8px 0 14px;max-width:360px">Mặt hàng không nhận ra được nhóm thì coi là<select id="hDef" ${q}>${Object.entries(BQ).map(([k,t]) => `<option value="${k}"${c.mac_dinh===k?" selected":""}>${t}</option>`).join("")}</select></label>
+  <h2 style="margin-bottom:4px">Nhóm bảo quản của từng mặt hàng</h2>
+  <p class="date" style="margin:0 0 8px">"Tự nhận" là app đoán theo tên và nhóm hàng: có chữ "đông lạnh" là Đông lạnh, có chữ khô, gia vị, bột, đường, muối… là Hàng khô, còn lại theo mục chọn ở trên. Chọn hẳn một nhóm để chắc chắn.</p>
+  ${groups.length ? `<div class="row" style="gap:6px;margin-bottom:8px;align-items:flex-end"><label style="min-width:180px">Gán cả nhóm hàng<select id="hGrp">${groups.map(g => `<option>${esc(g)}</option>`).join("")}</select></label><label style="min-width:150px">vào<select id="hGrpBq">${Object.entries(BQ).map(([k,t]) => `<option value="${k}">${t}</option>`).join("")}</select></label><button type="button" class="btn sm" id="hGrpGo" ${ed}>Áp dụng</button></div>` : ""}
+  <input id="hanQ" placeholder="Tìm mã hoặc tên hàng" value="${esc(hanQ)}" style="margin-bottom:8px">
+  <div class="tbl" style="max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Mặt hàng</th><th>Bảo quản</th><th class="r">Hạn riêng (ngày)</th></tr></thead><tbody>
+  ${S.items.map(i => `<tr data-hrow="${i.id}" data-k="${esc(nrm(i.code+" "+i.name+" "+(i.group||"")))}" data-grp="${esc(i.group||"")}"><td style="min-width:170px">${esc(i.name)}<div class="date">${esc(i.code)}${i.group?" · "+esc(i.group):""}</div></td><td><select id="hq_${i.id}" ${ed}><option value="">Tự nhận: ${BQ[guessBq(i)||c.mac_dinh]}</option>${Object.entries(BQ).map(([k,t]) => `<option value="${k}"${i.bq===k?" selected":""}>${t}</option>`).join("")}</select></td><td class="r"><input class="num" type="number" min="1" id="hn_${i.id}" value="${i.hn??""}" placeholder="${c[bqOf(i)].han}" style="width:80px" ${ed}></td></tr>`).join("")}
+  </tbody></table></div>
+  <p id="hErr" style="color:var(--red);margin:8px 0 0" hidden></p>
+  <div class="row" style="justify-content:flex-end;margin-top:12px"><button type="button" class="btn" data-close>Đóng</button><button class="btn pri" ${role==="kho"?"disabled":""}>Lưu</button></div></form>`);
+  $("#modal .card").style.maxWidth = "760px"; hanFilter() }
+function hanFilter(){ const k = nrm(hanQ); document.querySelectorAll("[data-hrow]").forEach(r => r.hidden = !!k && !r.dataset.k.includes(k)) }
+document.addEventListener("input", e => { if (e.target.id==="hanQ") { hanQ = e.target.value; hanFilter() } });
+document.addEventListener("change", e => { if (e.target.id==="expAll") { expAll = e.target.checked; render() } });
+document.addEventListener("click", e => { const k = e.target.closest("[data-expbq]"); if (k) { expBq = k.dataset.expbq; render(); return }
+  const t = e.target.closest("button"); if (!t) return;
+  if (t.id==="hanCfg") hanForm();
+  if (t.id==="hGrpGo") { const g = $("#hGrp").value, b = $("#hGrpBq").value; let n = 0; document.querySelectorAll("[data-hrow]").forEach(r => { if (r.dataset.grp===g) { $("#hq_"+r.dataset.hrow).value = b; n++ } }); toast(`Đã chọn ${BQ[b]} cho ${n} mặt hàng nhóm "${g}". Bấm Lưu để ghi lại.`) } });
+document.addEventListener("submit", e => { if (e.target.id !== "hanForm") return; e.preventDefault(); const er = $("#hErr"), bad = t => { er.textContent = t; er.hidden = false };
+  if (role==="ql") { const nc = {mac_dinh:$("#hDef").value};
+    for (const k in BQ) { const h = +$("#hh_"+k).value, w = +$("#hb_"+k).value; if (!(h > 0)) return bad(`Hạn mặc định của ${BQ[k]} phải lớn hơn 0`); if (!(w >= 0) || w >= h) return bad(`Số ngày báo trước của ${BQ[k]} phải nhỏ hơn hạn dùng`); nc[k] = {han:h, bao:w} }
+    S.hcfg = nc }
+  if (role!=="kho") S.items.forEach(i => { const b = $("#hq_"+i.id), h = $("#hn_"+i.id); if (!b) return; i.bq = b.value; i.hn = +h.value > 0 ? +h.value : null });
+  save(); closeModal(); render(); toast("Đã lưu cài đặt hạn dùng") });
 
 /* ---------- Kiểm tra dữ liệu: mã trùng, mã lỗi, phiếu lỗi ---------- */
 let aiChk = null;
@@ -1137,12 +1216,12 @@ async function load(){
   n.gone = hh.filter(h => h.ngung).map(h => ({id:h.id, code:h.ma, name:h.ten+" (ngưng)", unit:h.dvt, gone:true, stock:0, price:num(h.gia_mua), min:0, max:0, use30:0, lead:0, lastOut:0, sup:""})); hh = hh.filter(h => !h.ngung);
   n.items = hh.map(h => { const d = dm.find(x => x.hang_id===h.id && x.kho_id===KHO) || {}, t = ton.find(x => x.hang_id===h.id && x.kho_id===KHO) || {};
     const lastOut = t.xuat_cuoi ? dDiff(TODAY_ISO, t.xuat_cuoi) : Math.max(0, dDiff(TODAY_ISO, String(h.tao_luc).slice(0,10)));
-    return {id:h.id, code:h.ma, name:h.ten, unit:h.dvt, sup:supName(h.ncc_chinh_id), lead:d.giao_ngay ?? 3, min:num(d.ton_min), max:num(d.ton_max), cycle:d.chu_ky||"Tuần", price:num(h.gia_mua), stock:num(t.ton), use30:num(t.xuat_30), lastOut} });
+    return {id:h.id, code:h.ma, name:h.ten, unit:h.dvt, sup:supName(h.ncc_chinh_id), lead:d.giao_ngay ?? 3, min:num(d.ton_min), max:num(d.ton_max), cycle:d.chu_ky||"Tuần", price:num(h.gia_mua), stock:num(t.ton), use30:num(t.xuat_30), lastOut, group:h.nhom||"", bq:h.bao_quan||"", hn:h.han_ngay??null} });
   n.quotes = bg.map(q => ({id:q.id, itemId:q.hang_id, sup:supName(q.ncc_id), price:num(q.don_gia), date:q.ngay, valid:q.hieu_luc_den}));
   n.pos = dmua.filter(p => p.kho_id===KHO).map(p => ({id:p.id, no:p.so, sup:supName(p.ncc_id), date:isoToVN(p.ngay), status:{nhan_mot_phan:"duyet", huy:"tuchoi"}[p.trang_thai] || p.trang_thai, outside:p.ngoai_de_xuat, why:p.ly_do||"",
     lines:dmd.filter(l => l.don_id===p.id).map(l => ({id:l.id, itemId:l.hang_id, qty:num(l.so_luong), price:num(l.don_gia)}))})).reverse();
   n.debts = cn.map(d => ({id:d.id, po:d.chung_tu||"", sup:supName(d.ncc_id), amount:num(d.so_tien), date:d.ngay, due:d.han, paid:num(d.so_tien)-num(d.con_no)}));
-  n.moves = pk.filter(m => m.kho_id===KHO).map(m => ({id:m.id, date:isoToVN(m.ngay), type:m.loai==="dieu_chinh" ? (num(m.so_luong)>=0?"nhap":"xuat") : m.loai, itemId:m.hang_id, qty:Math.abs(num(m.so_luong)), ref:m.ghi_chu || (m.loai==="dieu_chinh"?"Điều chỉnh":""), raw:m.loai, signed:num(m.so_luong), by:m.tao_boi, at:m.tao_luc, po:m.don_mua_id, iso:m.ngay, note:m.ghi_chu||"", price:m.don_gia==null?null:num(m.don_gia)}));
+  n.moves = pk.filter(m => m.kho_id===KHO).map(m => ({id:m.id, date:isoToVN(m.ngay), type:m.loai==="dieu_chinh" ? (num(m.so_luong)>=0?"nhap":"xuat") : m.loai, itemId:m.hang_id, qty:Math.abs(num(m.so_luong)), ref:m.ghi_chu || (m.loai==="dieu_chinh"?"Điều chỉnh":""), raw:m.loai, signed:num(m.so_luong), by:m.tao_boi, at:m.tao_luc, po:m.don_mua_id, iso:m.ngay, note:m.ghi_chu||"", price:m.don_gia==null?null:num(m.don_gia), exp:m.han_dung||null}));
   n.priceCol = pk.length ? "don_gia" in pk[0] : await SB.from("phieu_kho").select("don_gia").limit(1).then(r => !r.error, () => false);
   n.hist = {}; n.items.forEach(it => { n.hist[it.id] = HMK.map(k => xt.filter(r => r.hang_id===it.id && r.kho_id===KHO && r.thang===k).reduce((a,r) => a+num(r.sl), 0)) });
   n.ph = {}; gm.forEach(r => (n.ph[r.hang_id] = n.ph[r.hang_id] || []).push(num(r.don_gia)));
@@ -1154,6 +1233,9 @@ async function load(){
   n.giaOff = fp === null || ct === null;
   n.fp = (fp||[]).map(f => ({id:f.id, code:f.ma, name:f.ten, unit:f.dvt||"cái", group:f.nhom||"", yield:num(f.san_luong)||1, other:num(f.chi_phi_khac), loss:num(f.hao_hut), lb:f.ln_buon==null?null:num(f.ln_buon), ll:f.ln_le==null?null:num(f.ln_le), note:f.ghi_chu||""}));
   n.ct = (ct||[]).map(l => ({id:l.id, fp:l.thanh_pham_id, itemId:l.hang_id, qty:num(l.so_luong), du:l.dvt_dung||"", conv:num(l.quy_doi)||1}));
+  const lots = await SB.rpc("lo_han_dung", {p_kho:KHO}).then(r => r.error ? null : r.data || [], () => null);
+  n.hanOn = lots !== null; n.lots = lots && lots.map(l => ({id:l.lo_id, itemId:l.hang_id, ngay:String(l.ngay).slice(0,10), con:num(l.con), han:String(l.han_dung).slice(0,10), set:!!l.ghi_han}));
+  const hc = cfg.han_dung || {}; n.hcfg = {mac_dinh: BQ[hc.mac_dinh] ? hc.mac_dinh : HCFG0.mac_dinh}; for (const k in BQ) n.hcfg[k] = {han:num((hc[k]||{}).han) || HCFG0[k].han, bao:num((hc[k]||{}).bao ?? HCFG0[k].bao)};
   const gb = cfg.gia_ban || {}; n.gcfg = {lb:num(gb.ln_buon ?? 30), ll:num(gb.ln_le ?? 60), round:num(gb.lam_tron ?? 500), nguon:gb.nguon==="bao_gia" ? "bao_gia" : "gan_nhat"};
   S = cleanDeep(n); SNAP = JSON.parse(JSON.stringify(S));
 }
@@ -1175,10 +1257,10 @@ async function push(a, b){
   const sid = nm => supId[nrm(nm)] ?? null;
   // 2. Hàng hóa + định mức
   const IA = byId(a.items), itemId = {};
-  for (const it of b.items) { const o = IA.get(String(it.id)), row = {ma:it.code, ten:it.name, dvt:it.unit||"cái", ncc_chinh_id:sid(it.sup), gia_mua:+it.price||0};
+  for (const it of b.items) { const o = IA.get(String(it.id)), row = {ma:it.code, ten:it.name, dvt:it.unit||"cái", ncc_chinh_id:sid(it.sup), gia_mua:+it.price||0, nhom:it.group||null, ...(b.hanOn ? {bao_quan:it.bq||null, han_ngay:+it.hn>0 ? +it.hn : null} : {})};
     let id = it.id;
     if (!o) id = (await ok(SB.from("hang_hoa").insert(row).select("id").single())).id;
-    else if (changed(o, it, ["code","name","unit","sup","price"])) await ok(SB.from("hang_hoa").update(row).eq("id", id));
+    else if (changed(o, it, ["code","name","unit","sup","price","group","bq","hn"])) await ok(SB.from("hang_hoa").update(row).eq("id", id));
     itemId[it.id] = id;
     if (!o || changed(o, it, ["min","max","lead","cycle"])) await ok(SB.from("dinh_muc").upsert({hang_id:id, kho_id:KHO, ton_min:+it.min||0, ton_max:+it.max||0, giao_ngay:+it.lead||0, chu_ky:it.cycle==="Tháng"?"Tháng":"Tuần"})) }
   const iid = x => itemId[x] ?? x;
@@ -1201,7 +1283,7 @@ async function push(a, b){
       if (p.status==="nhan" && o.status!=="nhan") for (const l of p.lines) if (l.id) await ok(SB.from("don_mua_dong").update({da_nhan:l.qty}).eq("id", l.id)) } }
   // 5. Phiếu kho mới + điều chỉnh tồn
   const rk = m => m.type==="xuat" || (m.type==="dieu_chinh" && m.qty < 0) ? 1 : 0;
-  const mv = b.moves.filter(m => m.id == null).reverse().sort((x, y) => String(vnToIso(x.date)||TODAY_ISO).localeCompare(String(vnToIso(y.date)||TODAY_ISO)) || rk(x) - rk(y)), rows = mv.map(m => ({loai:m.type, kho_id:KHO, hang_id:iid(m.itemId), so_luong:m.qty, ghi_chu:m.ref||null, don_mua_id:poId[m.ref]||null, ngay:vnToIso(m.date)||TODAY_ISO, tao_boi:ME.id, ...(b.priceCol && m.price!=null ? {don_gia:m.price} : {})}));
+  const mv = b.moves.filter(m => m.id == null).reverse().sort((x, y) => String(vnToIso(x.date)||TODAY_ISO).localeCompare(String(vnToIso(y.date)||TODAY_ISO)) || rk(x) - rk(y)), rows = mv.map(m => ({loai:m.type, kho_id:KHO, hang_id:iid(m.itemId), so_luong:m.qty, ghi_chu:m.ref||null, don_mua_id:poId[m.ref]||null, ngay:vnToIso(m.date)||TODAY_ISO, tao_boi:ME.id, ...(b.priceCol && m.price!=null ? {don_gia:m.price} : {}), ...(b.hanOn && m.exp ? {han_dung:m.exp} : {})}));
   for (const it of b.items) { const o = IA.get(String(it.id)), base = o ? o.stock : 0, delta = mv.filter(m => m.itemId===it.id).reduce((s,m) => s + (m.type==="xuat" ? -m.qty : m.qty), 0), diff = (+it.stock||0) - (base + delta);
     if (Math.abs(diff) > 1e-9) rows.push({loai:"dieu_chinh", kho_id:KHO, hang_id:iid(it.id), so_luong:diff, ghi_chu:o?"Điều chỉnh tồn":"Tồn đầu kỳ", tao_boi:ME.id}) }
   if (rows.length) await ok(SB.from("phieu_kho").insert(rows));
@@ -1212,6 +1294,7 @@ async function push(a, b){
       const r = await ok(SB.from("cong_no").insert({ncc_id:ncc, don_mua_id:poId[d.po]||null, chung_tu:d.po||null, so_tien:d.amount, ngay:d.date||TODAY_ISO, han:d.due||TODAY_ISO}).select("id").single());
       if (d.paid > 0) await ok(SB.from("thanh_toan").insert({cong_no_id:r.id, so_tien:d.paid, tao_boi:ME.id})) }
     else if (d.paid > o.paid) await ok(SB.from("thanh_toan").insert({cong_no_id:d.id, so_tien:d.paid - o.paid, tao_boi:ME.id})) }
+  if (b.hanOn && JSON.stringify(a.hcfg) !== JSON.stringify(b.hcfg)) await ok(SB.from("cai_dat").upsert({khoa:"han_dung", gia_tri:b.hcfg}));
   // 7. Cài đặt báo cáo sáng
   if (JSON.stringify(a.cfg) !== JSON.stringify(b.cfg)) {
     if (a.cfg.time !== b.cfg.time || a.cfg.skip !== b.cfg.skip) await ok(SB.from("cai_dat").upsert({khoa:"bao_cao_sang", gia_tri:{gio:b.cfg.time, bo_qua_neu_trong:b.cfg.skip}}));
@@ -1315,7 +1398,7 @@ function mvEditForm(m){ const it = item(m.itemId);
   modal(`<h2>Sửa phiếu ${m.type==="nhap"?"nhập":"xuất"}: ${esc(it ? it.name : "")}</h2><p class="sub">Tồn hiện tại ${nq(it ? it.stock : 0)} ${it ? it.unit : ""}. Muốn đổi mặt hàng hoặc loại phiếu thì xóa phiếu này rồi ghi phiếu mới.</p>
   <form class="form" id="mvEditForm" data-id="${m.id}"><label>Ngày<input id="meDate" type="date" value="${m.iso||TODAY_ISO}" max="${TODAY_ISO}" required></label>
   <label>Số lượng<input id="meQty" type="number" step="any" min="0.01" value="${m.qty}" required></label>
-  ${m.type==="xuat" ? `<label>Đơn giá (đ)<input value="${m.price!=null?fmt(m.price)+" (FIFO)":"Tự tính theo FIFO"}" disabled></label>` : `<label>Đơn giá (đ)<input id="mePrice" type="number" step="any" min="0" value="${m.price??""}"></label>`}
+  ${m.type==="xuat" ? `<label>Đơn giá (đ)<input value="${m.price!=null?fmt(m.price)+" (FIFO)":"Tự tính theo FIFO"}" disabled></label>` : `<label>Đơn giá (đ)<input id="mePrice" type="number" step="any" min="0" value="${m.price??""}"></label>${S.hanOn && m.signed > 0 ? `<label>Hạn dùng<input id="meExp" type="date" value="${m.exp||""}"><span class="date">Để trống: tự tính ${fmtDays(shelf(it||{}))} từ ngày nhập</span></label>` : ""}`}
   <label style="grid-column:1/-1">Ghi chú<input id="meRef" value="${esc(m.note)}"></label>
   <div class="row" style="grid-column:1/-1;justify-content:flex-end"><button type="button" class="btn" data-close>Đóng</button><button class="btn pri">Lưu thay đổi</button></div></form>`) }
 function mvDelForm(m){ const it = item(m.itemId);
@@ -1468,7 +1551,7 @@ document.addEventListener("submit", async e => { const f = e.target;
   if (f.id==="mvEditForm") { e.preventDefault(); const m = S.moves.find(x => String(x.id)===f.dataset.id), it = item(m.itemId), q = +$("#meQty").value, date = $("#meDate").value;
     if (!(q > 0)) return; if (date > TODAY_ISO) return toast("Ngày không được ở tương lai");
     if (it && it.stock + sgn(m)*(q - m.qty) < 0) return toast(`Không đủ hàng: tồn ${it.name} chỉ còn ${nq(it.stock)}`);
-    const row = {so_luong: m.raw==="dieu_chinh" ? Math.sign(m.signed || 1) * q : q, ngay:date, ghi_chu:$("#meRef").value.trim() || null}; if (S.priceCol && $("#mePrice")) row.don_gia = $("#mePrice").value==="" ? null : +$("#mePrice").value;
+    const row = {so_luong: m.raw==="dieu_chinh" ? Math.sign(m.signed || 1) * q : q, ngay:date, ghi_chu:$("#meRef").value.trim() || null}; if (S.priceCol && $("#mePrice")) row.don_gia = $("#mePrice").value==="" ? null : +$("#mePrice").value; if ($("#meExp")) row.han_dung = $("#meExp").value || null;
     closeModal(); direct(async () => { const r = await ok(SB.from("phieu_kho").update(row).eq("id", m.id).select("id")); if (!r.length) throw new Error("bạn không có quyền sửa phiếu này (quá 24 giờ hoặc không phải phiếu của bạn)") }, "Đã sửa phiếu") }
   if (f.id==="gcfgForm") { e.preventDefault(); const v = {ln_buon:+$("#gLb").value||0, ln_le:+$("#gLl").value||0, lam_tron:+$("#gRound").value, nguon:$("#gSrc").value};
     direct(async () => { await ok(SB.from("cai_dat").upsert({khoa:"gia_ban", gia_tri:v})) }, "Đã lưu mức chung") }
