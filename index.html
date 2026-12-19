@@ -434,7 +434,7 @@ function payForm(d){
 /* ---------- Nhập từ file ---------- */
 const IMP = {
   pk:{title:"phiếu nhập/xuất kho", sheet:"phieu kho", cols:[
-    {k:"date",h:"Ngày",t:"d"},{k:"kind",h:"Loại phiếu",req:1},{k:"code",h:"Mã hàng",req:1},{k:"qty",h:"Số lượng",t:"q",req:1},{k:"price",h:"Đơn giá",t:"n"},{k:"exp",h:"Hạn dùng",t:"d"},{k:"ref",h:"Ghi chú"}]},
+    {k:"date",h:"Ngày",t:"d"},{k:"kind",h:"Loại phiếu",req:1},{k:"code",h:"Mã hàng",req:1},{k:"fname",h:"Tên hàng"},{k:"qty",h:"Số lượng",t:"q",req:1},{k:"price",h:"Đơn giá",t:"n"},{k:"exp",h:"Hạn dùng",t:"d"},{k:"ref",h:"Ghi chú"}]},
   ct:{title:"công thức thành phẩm", sheet:"cong thuc", cols:[
     {k:"fcode",h:"Mã thành phẩm",req:1},{k:"fname",h:"Tên thành phẩm"},{k:"funit",h:"Đơn vị thành phẩm"},{k:"yield",h:"Sản lượng mỗi mẻ",t:"q"},
     {k:"code",h:"Mã nguyên liệu",req:1},{k:"qty",h:"Số lượng",t:"q",req:1},{k:"du",h:"Đơn vị dùng"},{k:"conv",h:"Quy đổi",t:"q"},
@@ -487,7 +487,9 @@ function analyse(type, rows){
       else x = String(x).trim() || null;
       v[c.k] = x; if (c.req && x==null && !errs.length) errs.push(`Thiếu ${c.h}`) });
     let act = "Thêm mới", key = "";
-    if (type==="hang") { key = v.code; const ex = v.code && S.items.find(i => nrm(i.code)===nrm(v.code));
+    if (type==="hang") { key = v.code; const bh = v.code && byCode(v.code), ex = bh && bh.it; if (bh && bh.via==="phu") warns.push(`Mã phụ của ${ex.code}, sẽ cập nhật mặt hàng này`);
+      if (ex && v.name && nameSim(ex.name, v.name) < 1) (nameSim(ex.name, v.name) < 0.6 ? errs : warns).push(nameSim(ex.name, v.name) < 0.6 ? `TÊN KHÔNG KHỚP: mã ${ex.code} trong app là "${ex.name}", file ghi "${v.name}". Nếu đúng là đổi tên thì sửa từng mã, còn không thì kiểm tra lại mã trong file` : `Đổi tên: "${ex.name}" → "${v.name}"`);
+      if (!ex && v.code) { const cs = codeCands(v.code, v.name); if (cs.length) warns.push(cs[0].why==="zero" ? `Giống mã ${cs[0].it.code} chỉ khác số 0 ở đầu. Kiểm tra trước khi tạo mã mới` : `Tên trùng với mã ${cs.map(c => c.it.code).join(", ")} đã có. Kiểm tra trước khi tạo mã mới`) }
       if (ex) act = "Cập nhật"; else { if (!v.name) errs.push("Mặt hàng mới cần Tên hàng"); if (v.min==null||v.max==null) errs.push("Mặt hàng mới cần Min và Max") }
       const mn = v.min ?? ex?.min, mx = v.max ?? ex?.max; if ((v.min!=null || v.max!=null || !ex) && mn!=null && mx!=null && mx<=mn) errs.push("Max phải lớn hơn Min");
       if (v.cycle) { const c=nrm(v.cycle); v.cycle = c.startsWith("tuan") ? "Tuần" : c.startsWith("thang") ? "Tháng" : (warns.push("Chu kỳ không rõ, dùng Tuần"), "Tuần") }
@@ -500,8 +502,9 @@ function analyse(type, rows){
       if (v.price!=null && v.price<=0) errs.push("Đơn giá phải lớn hơn 0");
       if (v.valid && v.valid < TODAY_ISO) warns.push("Báo giá đã hết hạn");
       if (v.sup && !S.sups.some(s => nrm(s.name)===nrm(v.sup))) warns.push("NCC chưa có, sẽ tạo mới") }
-    if (type==="pk") { key = v.code; const it = v.code && findItem(v.code);
-      if (v.code && !it) errs.push("Mã hàng chưa có trong danh mục"); v.itemId = it?.id; if (it) v.name = it.name;
+    if (type==="pk") { key = v.code; const it = v.code && (byCode(v.code)||{}).it;
+      if (v.code && !it) { const cs = codeCands(v.code, v.fname); errs.push("Mã hàng chưa có trong danh mục" + (cs.length ? `. Có thể là mã ${cs[0].it.code} (${cs[0].it.name})` : "")) } v.itemId = it?.id; if (it) v.name = it.name;
+      if (it && v.fname && nameSim(it.name, v.fname) < 0.6) errs.push(`TÊN KHÔNG KHỚP: mã ${it.code} trong app là "${it.name}", file ghi "${v.fname}"`); else if (it && v.fname && nameSim(it.name, v.fname) < 1) warns.push(`File ghi tên "${v.fname}", gần giống tên app`);
       if (v.kind) { const k = nrm(v.kind); v.kind = /^(nhap|n|in)\b/.test(k) ? "nhap" : /^(xuat|x|out)\b/.test(k) ? "xuat" : (errs.push("Loại phiếu phải là Nhập hoặc Xuất"), null) }
       if (v.qty!=null && v.qty<=0) errs.push("Số lượng phải lớn hơn 0");
       if (v.kind==="xuat") { if (v.price!=null) warns.push("Phiếu xuất tính giá theo FIFO, bỏ qua đơn giá trong file"); v.price = null }
@@ -554,7 +557,7 @@ function showPreview(res){
   go.disabled = !ok.length; go.textContent = ok.length ? `Nhập ${ok.length} dòng hợp lệ` : "Không có dòng hợp lệ";
 }
 function findItem(t){ const k = nrm(String(t||"").split(" · ")[0]), full = nrm(t); if (!full) return null;
-  const hit = S.items.find(i => nrm(i.code)===k) || S.items.find(i => nrm(i.name)===full) || S.items.find(i => nrm(i.code+" · "+i.name)===full); if (hit) return hit;
+  const hit = S.items.find(i => nrm(i.code)===k) || (byCode(k)||{}).it || S.items.find(i => nrm(i.name)===full) || S.items.find(i => nrm(i.code+" · "+i.name)===full); if (hit) return hit;
   const part = S.items.filter(i => nrm(i.name).includes(full) || nrm(i.code).includes(full)); return part.length===1 ? part[0] : null }
 let fifoLots = null, fifoFor = null;
 function fifoCost(lots, q, base){ let need = q, cost = 0; for (const l of lots||[]) { const t = Math.min(need, +l.con); cost += t * +l.gia; need -= t; if (need <= 0) break } if (need > 0) cost += need * (base||0); return q > 0 ? cost / q : 0 }
@@ -581,8 +584,8 @@ function ensureSup(name){ if (name && !S.sups.some(s=>nrm(s.name)===nrm(name))) 
 function applyImport(){
   const ok = imp.rows.filter(r => r.act!=="Lỗi"); if (imp.type==="ct") return applyRecipes(ok); const set = (o,v) => Object.entries(v).forEach(([k,x]) => { if (x!=null && k!=="itemId") o[k]=x });
   ok.forEach(({v}) => {
-    if (imp.type==="hang") { ensureSup(v.sup); const ex = S.items.find(i => nrm(i.code)===nrm(v.code));
-      if (ex) set(ex, v); else S.items.push({id:Math.max(0,...S.items.map(i=>i.id))+1, code:v.code, name:v.name, unit:v.unit||"", sup:v.sup||"", price:v.price||0, stock:v.stock||0, min:v.min, max:v.max, lead:v.lead??3, cycle:v.cycle||"Tuần", bq:v.bq||"", hn:v.hn||null, use30:0, lastOut:0}) }
+    if (imp.type==="hang") { ensureSup(v.sup); const ex = (byCode(v.code)||{}).it;
+      if (ex) { const {code, ...rest} = v; set(ex, rest) } else S.items.push({id:Math.max(0,...S.items.map(i=>i.id))+1, code:v.code, name:v.name, unit:v.unit||"", sup:v.sup||"", price:v.price||0, stock:v.stock||0, min:v.min, max:v.max, lead:v.lead??3, cycle:v.cycle||"Tuần", bq:v.bq||"", hn:v.hn||null, use30:0, lastOut:0}) }
     if (imp.type==="ncc") { const ex = S.sups.find(s => nrm(s.name)===nrm(v.name));
       if (ex) { const {name,...rest}=v; set(ex, rest) } else S.sups.push({id:Math.max(0,...S.sups.map(x=>x.id))+1, name:v.name, contact:v.contact||"", phone:v.phone||"", terms:v.terms??30, limit:v.limit??0}) }
     if (imp.type==="bg") { ensureSup(v.sup); const sup = S.sups.find(s=>nrm(s.name)===nrm(v.sup)).name;
@@ -926,7 +929,7 @@ function nxtForm(){ nxt = null;
   <ul class="date" style="margin:0 0 10px 18px;padding:0"><li>Nhập trong kỳ → phiếu nhập, đơn giá = giá trị ÷ số lượng.</li><li>Xuất trong kỳ → phiếu xuất, giá vốn tính theo FIFO.</li><li>Tồn đầu kỳ trong file khác tồn trong app → phiếu điều chỉnh trước, để tồn cuối khớp với file.</li><li>Mã chưa có trong danh mục → tự thêm mặt hàng mới.</li></ul>
   <label>Chọn file Excel<input type="file" id="nxtFile" accept=".xlsx,.xls"></label>
   <div id="nxtPrev" style="margin-top:12px"></div>
-  <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>Đóng</button><button class="btn pri" id="nxtGo" disabled>Hạch toán</button></div>`) }
+  <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>Đóng</button><button class="btn pri" id="nxtGo" disabled>Hạch toán</button></div>`); $("#modal .card").style.maxWidth = "960px" }
 function nxtParse(rows){
   const txt = rows.slice(0, 12).map(r => r.join(" ")).join(" "), dm = [...txt.matchAll(/(\d{1,2})\/(\d{1,2})\/(\d{4})/g)].map(m => `${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`);
   const hi = rows.findIndex(r => r.some(c => /^ma sku$|^ma hang/.test(nrm(c))));
@@ -942,26 +945,47 @@ function nxtParse(rows){
     const g = (p, k) => p[k] < 0 ? 0 : z(r[p[k]]);
     const v = {code, name:String(r[c.name] ?? "").trim() || code, unit:String(r[c.unit] ?? "").trim() || "cái", group:c.group>=0 ? String(r[c.group] ?? "").trim() : "", sup:c.sup>=0 ? String(r[c.sup] ?? "").trim() : "",
       dau:g(c.dau,"q"), dauV:g(c.dau,"v"), nhap:g(c.nhap,"q"), nhapV:g(c.nhap,"v"), xuat:g(c.xuat,"q"), xuatV:g(c.xuat,"v"), cuoi:g(c.cuoi,"q"), cuoiV:g(c.cuoi,"v")};
-    const errs = [], warns = [], it = S.items.find(i => codeKey(i.code)===codeKey(code));
-    if (seen.has(codeKey(code))) errs.push("Mã bị lặp trong file"); if (!it && role==="kho" && (v.dau || v.nhap || v.xuat || v.cuoi)) errs.push("Mã chưa có trong danh mục. Kho không thêm mã được, nhờ Thu mua hoặc Quản lý nhập file này"); seen.add(codeKey(code));
+    const errs = [], warns = [], hit = byCode(code); let it = hit && hit.it, pick = "", opts = null, cands = [];
+    if (hit && hit.via==="phu") warns.push(`Mã phụ của ${it.code} · ${it.name}`);
+    if (it) { const sim = nameSim(it.name, v.name);
+      if (sim < 1 && sim >= 0.6) warns.push(`Tên trong app: "${it.name}", file ghi "${v.name}" (gần giống, vẫn ghi vào mã này)`);
+      else if (sim < 0.6) { opts = [["", "Chọn cách xử lý…"], ["giu", `Vẫn ghi vào mã này (giữ tên app)`], ...(canCat() ? [["ten", `Ghi vào và đổi tên theo file`]] : []), ["bo", "Bỏ qua dòng này"]]; errs.push(`TÊN KHÔNG KHỚP: mã ${it.code} trong app là "${it.name}", file ghi "${v.name}"`) } }
+    else { cands = codeCands(code, v.name);
+      if (cands.length) { const c = cands[0]; opts = [["", "Chọn cách xử lý…"], ...cands.slice(0,3).flatMap(x => canCat() ? [...(S.aliasOn ? [["vao:"+x.it.id, `Ghi vào ${x.it.code} · ${x.it.name}, lưu mã này làm mã phụ`]] : []), ["doima:"+x.it.id, `Đổi mã ${x.it.code} thành ${code}`]] : []), ...(canCat() ? [["moi", "Tạo mặt hàng mới"]] : []), ["bo", "Bỏ qua dòng này"]];
+        if (c.why==="zero" && canCat() && S.aliasOn) pick = "vao:"+c.it.id;
+        errs.push(c.why==="zero" ? `Mã mới nhưng giống mã ${c.it.code} (${c.it.name}) chỉ khác số 0 ở đầu, có thể Excel làm mất số 0` : `Mã mới nhưng tên trùng với ${cands.filter(x=>x.why==="ten").map(x => x.it.code).join(", ")} đã có trong app`) } }
+    if (seen.has(codeKey(code))) { errs.push("Mã bị lặp trong file"); opts = null } if (!it && !cands.length && role==="kho" && (v.dau || v.nhap || v.xuat || v.cuoi)) errs.push("Mã chưa có trong danh mục. Kho không thêm mã được, nhờ Thu mua hoặc Quản lý nhập file này"); seen.add(codeKey(code));
     if (v.nhap < 0 || v.xuat < 0) errs.push("Số nhập/xuất âm");
     if (Math.abs(v.dau + v.nhap - v.xuat - v.cuoi) > 0.01) warns.push(`Đầu + nhập − xuất (${nq(v.dau+v.nhap-v.xuat)}) khác tồn cuối ${nq(v.cuoi)}, app chỉnh theo tồn cuối`);
     const cur = it ? it.stock : 0, adj0 = z(v.cuoi - v.nhap + v.xuat - cur), adj = Math.abs(adj0) < 0.01 ? 0 : adj0; // số lượng lưu 2 chữ số thập phân
     if (!it && !v.dau && !v.nhap && !v.xuat && !v.cuoi) continue;
     if (it && nrm(it.unit) !== nrm(v.unit)) warns.push(`Đơn vị trong app là "${it.unit}", file ghi "${v.unit}"`);
     if (v.xuat && cur + adj + v.nhap < v.xuat - 1e-9 && !errs.length) warns.push("Tồn trước khi xuất không đủ, phiếu điều chỉnh đã tính bù");
-    out.push({v, it, cur, adj, errs, warns, act: errs.length ? "Lỗi" : !it ? "Thêm mới" : (adj || v.nhap || v.xuat) ? "Hạch toán" : "Không đổi"}) }
+    const row = {v, it, cur, adj, errs, warns, opts, pick, act:""}; nxtAct(row); out.push(row) }
+  const nk = new Map(); out.forEach(r => { const k = nameKey(r.v.name); nk.set(k, [...(nk.get(k)||[]), r]) });
+  nk.forEach(g => { if (g.length > 1) g.forEach(r => r.warns.push(`Trong file có ${g.length} mã cùng tên: ${g.map(x => x.v.code).join(", ")}`)) });
   return {from, to, rows:out} }
+// trạng thái dòng NXT theo lựa chọn của người dùng
+function nxtAct(r){ const v = r.v;
+  if (r.opts) { if (!r.pick) return r.act = "Cần chọn"; if (r.pick==="bo") return r.act = "Bỏ qua";
+    const [k, id] = r.pick.split(":"), t = id ? item(+id) : r.it;
+    if (k==="moi") { r.tgt = null; r.cur = 0 } else { r.tgt = t; r.cur = t.stock }
+    const a0 = z(v.cuoi - v.nhap + v.xuat - r.cur); r.adj = Math.abs(a0) < 0.01 ? 0 : a0;
+    return r.act = k==="moi" ? "Thêm mới" : k==="ten" ? "Đổi tên" : k==="vao" ? "Ghi vào mã có sẵn" : k==="doima" ? "Đổi mã" : "Hạch toán" }
+  if (r.errs.length) return r.act = "Lỗi"; r.tgt = r.it;
+  return r.act = !r.it ? "Thêm mới" : (r.adj || v.nhap || v.xuat) ? "Hạch toán" : "Không đổi" }
+const NXT_SKIP = ["Lỗi", "Không đổi", "Cần chọn", "Bỏ qua"];
 function nxtShow(res){ const box = $("#nxtPrev"), go = $("#nxtGo"); nxt = res.err ? null : res;
   if (res.err) { box.innerHTML = `<div class="note" style="background:var(--red-soft);color:var(--red)">${esc(res.err)}</div>`; go.disabled = true; return }
-  const R = res.rows, ok = R.filter(r => r.act!=="Lỗi" && r.act!=="Không đổi"), nNew = R.filter(r => r.act==="Thêm mới").length, nAdj = ok.filter(r => r.adj).length;
+  const R = res.rows, ok = R.filter(r => !NXT_SKIP.includes(r.act)), nPick = R.filter(r => r.act==="Cần chọn").length, nNew = R.filter(r => r.act==="Thêm mới").length, nAdj = ok.filter(r => r.adj).length;
   const sum = k => R.filter(r => r.act!=="Lỗi").reduce((a,r) => a + r.v[k], 0);
   box.innerHTML = `${res.from!==res.to?`<div class="note" style="background:var(--amber-soft,#fff4e0)">File gồm nhiều ngày (${fD(res.from)} đến ${fD(res.to)}). Các phiếu sẽ ghi ngày ${fD(res.to)}.</div>`:""}
   ${res.dup?`<div class="note" style="background:var(--red-soft);color:var(--red)">Báo cáo ngày ${fD(res.to)} đã được hạch toán rồi. Muốn nhập lại thì Quản lý xóa các phiếu có ghi chú "${esc(nxtNote(res.to))}" trước.</div>`:""}
-  <div class="row" style="gap:6px;margin-bottom:8px">${pill([`Ngày ${fD(res.to)}`,"p-grey"])}${pill([`${ok.length} mặt hàng hạch toán`,"p-green"])}${nNew?pill([`${nNew} mã mới`,"p-blue"]):""}${nAdj?pill([`${nAdj} điều chỉnh tồn`,"p-amb"]):""}${R.some(r=>r.act==="Lỗi")?pill([`${R.filter(r=>r.act==="Lỗi").length} lỗi, bỏ qua`,"p-red"]):""}</div>
+  <div class="row" style="gap:6px;margin-bottom:8px">${pill([`Ngày ${fD(res.to)}`,"p-grey"])}${pill([`${ok.length} mặt hàng hạch toán`,"p-green"])}${nNew?pill([`${nNew} mã mới`,"p-blue"]):""}${nAdj?pill([`${nAdj} điều chỉnh tồn`,"p-amb"]):""}${nPick?pill([`${nPick} dòng mã/tên không khớp, cần chọn`,"p-red"]):""}${R.some(r=>r.act==="Lỗi")?pill([`${R.filter(r=>r.act==="Lỗi").length} lỗi, bỏ qua`,"p-red"]):""}</div>
+  ${nPick?`<div class="note" style="background:var(--red-soft);color:var(--red)">Có ${nPick} dòng mã SKU và tên hàng không khớp với danh mục. Chọn cách xử lý ở cột Kết quả (các dòng này nằm ở đầu bảng). Dòng chưa chọn sẽ không được hạch toán.</div>`:""}
   <div class="date" style="margin-bottom:6px">Tổng nhập ${money(sum("nhapV"))} · tổng xuất ${money(sum("xuatV"))} (giá trên file) · tồn cuối ${money(sum("cuoiV"))}</div>
   <div class="tbl" style="max-height:320px;overflow:auto;border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>Mã · Tên</th><th class="r">Tồn app</th><th class="r">Điều chỉnh</th><th class="r">Nhập</th><th class="r">Đơn giá nhập</th><th class="r">Xuất</th><th class="r">Tồn cuối</th><th>Kết quả</th></tr></thead><tbody>
-  ${R.filter(r => r.act!=="Không đổi").map(r => `<tr><td>${esc(r.v.code)}<div class="date">${esc(r.v.name)} · ${esc(r.v.unit)}</div></td><td class="r num">${r.it?nq(r.cur):"–"}</td><td class="r num">${r.adj?(r.adj>0?"+":"")+nq(r.adj):"–"}</td><td class="r num">${r.v.nhap?nq(r.v.nhap):"–"}</td><td class="r num">${r.v.nhap?fmt(r.v.nhapV/r.v.nhap):"–"}</td><td class="r num">${r.v.xuat?nq(r.v.xuat):"–"}</td><td class="r num">${nq(r.v.cuoi)}</td><td>${pill([r.act, r.act==="Lỗi"?"p-red":r.act==="Thêm mới"?"p-blue":"p-green"])}${[...r.errs,...r.warns].map(e => `<div class="date" style="color:${r.errs.includes(e)?"var(--red)":"var(--amber)"}">${esc(e)}</div>`).join("")}</td></tr>`).join("")}
+  ${R.map((r, i) => [r, i]).filter(([r]) => r.act!=="Không đổi").sort((a, b) => (b[0].opts?1:0) - (a[0].opts?1:0)).map(([r, i]) => `<tr${r.act==="Cần chọn"?' style="background:var(--red-soft)"':""}><td>${esc(r.v.code)}<div class="date">${esc(r.v.name)} · ${esc(r.v.unit)}</div></td><td class="r num">${r.it?nq(r.cur):"–"}</td><td class="r num">${r.adj?(r.adj>0?"+":"")+nq(r.adj):"–"}</td><td class="r num">${r.v.nhap?nq(r.v.nhap):"–"}</td><td class="r num">${r.v.nhap?fmt(r.v.nhapV/r.v.nhap):"–"}</td><td class="r num">${r.v.xuat?nq(r.v.xuat):"–"}</td><td class="r num">${nq(r.v.cuoi)}</td><td style="min-width:220px">${pill([r.act, ["Lỗi","Cần chọn"].includes(r.act)?"p-red":r.act==="Bỏ qua"?"p-grey":r.act==="Thêm mới"?"p-blue":r.opts?"p-amb":"p-green"])}${[...r.errs,...r.warns].map(e => `<div class="date" style="color:${r.errs.includes(e)?"var(--red)":"var(--amber)"}">${esc(e)}</div>`).join("")}${r.opts?`<select data-nxtpick="${i}" style="margin-top:4px">${r.opts.map(([k,t]) => `<option value="${k}"${r.pick===k?" selected":""}>${esc(t)}</option>`).join("")}</select>`:""}</td></tr>`).join("")}
   </tbody></table></div>`;
   go.disabled = !ok.length || !!res.dup }
 const nxtNote = d => `Báo cáo NXT ${fD(d)}`;
@@ -977,7 +1001,10 @@ async function nxtRead(file){ const box = $("#nxtPrev"); box.innerHTML = `<div c
   catch (e) { nxtShow({err: "Không đọc được file: " + (e.message || e)}) } }
 function nxtApply(){ if (!nxt) return; const day = fD(nxt.to), note = nxtNote(nxt.to); let n = 0;
   const unitP = (v, q) => q > 0 && v > 0 ? Math.round(v / q) : null;
-  for (const r of nxt.rows) { if (r.act==="Lỗi" || r.act==="Không đổi") continue; const v = r.v; let it = r.it;
+  for (const r of nxt.rows) { if (NXT_SKIP.includes(r.act)) continue; const v = r.v; let it = r.tgt; const k = (r.pick||"").split(":")[0];
+    if (k==="ten") it.name = v.name;
+    if (k==="vao") S.alias.push({ma:v.code, itemId:it.id, note:"Báo cáo NXT"});
+    if (k==="doima") { if (S.aliasOn) S.alias.push({ma:it.code, itemId:it.id, note:"Mã cũ trước khi đổi"}); it.code = v.code }
     const p0 = unitP(v.dauV, v.dau) ?? unitP(v.cuoiV, v.cuoi) ?? unitP(v.nhapV, v.nhap) ?? unitP(v.xuatV, v.xuat);
     if (v.sup && role!=="kho") ensureSup(v.sup);
     if (!it) { it = {id:Math.max(0,...S.items.map(i=>i.id),...(S.gone||[]).map(i=>i.id))+1, code:v.code, name:v.name, unit:v.unit, sup:v.sup ? S.sups.find(s => nrm(s.name)===nrm(v.sup)).name : "", lead:3, min:0, max:0, cycle:"Tuần", price:p0 || 0, stock:0, use30:0, lastOut:0, group:v.group||"", bq:"", hn:null}; S.items.push(it) }
@@ -985,9 +1012,10 @@ function nxtApply(){ if (!nxt) return; const day = fD(nxt.to), note = nxtNote(nx
     if (r.adj) S.moves.unshift({date:day, type:"dieu_chinh", itemId:it.id, qty:r.adj, ref:note, price: r.adj > 0 ? (unitP(v.dauV, v.dau) ?? p0) : null});
     if (v.nhap) S.moves.unshift({date:day, type:"nhap", itemId:it.id, qty:v.nhap, ref:note, price:unitP(v.nhapV, v.nhap) ?? p0});
     if (v.xuat) { S.moves.unshift({date:day, type:"xuat", itemId:it.id, qty:v.xuat, ref:note, price:null}); it.use30 += v.xuat; it.lastOut = 0 }
-    it.stock = (r.it ? r.cur : 0) + r.adj + v.nhap - v.xuat; n++ }
+    it.stock = (r.tgt ? r.cur : 0) + r.adj + v.nhap - v.xuat; n++ }
   save(); closeModal(); render(); toast(`Đã hạch toán báo cáo ngày ${fD(nxt.to)}: ${n} mặt hàng`); nxt = null }
-document.addEventListener("change", e => { if (e.target.id==="nxtFile" && e.target.files[0]) nxtRead(e.target.files[0]) });
+document.addEventListener("change", e => { if (e.target.id==="nxtFile" && e.target.files[0]) nxtRead(e.target.files[0]);
+  if (e.target.dataset.nxtpick != null && nxt) { const r = nxt.rows[+e.target.dataset.nxtpick]; r.pick = e.target.value; nxtAct(r); const sc = $("#nxtPrev .tbl"), y = sc ? sc.scrollTop : 0; nxtShow(nxt); const s2 = $("#nxtPrev .tbl"); if (s2) s2.scrollTop = y } });
 document.addEventListener("click", e => { const t = e.target.closest("button"); if (!t) return; if (t.id==="nxtBtn") nxtForm(); else if (t.id==="nxtGo") nxtApply() });
 
 /* ---------- Hạn dùng: thẻ ở tab Nhập/Xuất và cài đặt ---------- */
@@ -1037,6 +1065,18 @@ document.addEventListener("submit", e => { if (e.target.id !== "hanForm") return
 /* ---------- Kiểm tra dữ liệu: mã trùng, mã lỗi, phiếu lỗi ---------- */
 let aiChk = null;
 const codeKey = s => nrm(s).replace(/[\s\-_.\/]/g, "");
+/* ---------- Mã SKU ↔ tên hàng ---------- */
+const nameKey = s => nrm(s).replace(/[^a-z0-9]/g, "");
+const zKey = s => codeKey(s).replace(/^0+/, "");
+const toks = s => new Set(nrm(s).split(/[^a-z0-9]+/).filter(Boolean));
+function nameSim(a, b){ if (nameKey(a)===nameKey(b)) return 1; const A = toks(a), B = toks(b); if (!A.size || !B.size) return 0; let n = 0; A.forEach(t => { if (B.has(t)) n++ }); return n / (A.size + B.size - n) }
+function byCode(code){ const k = codeKey(code); if (!k) return null; const it = S.items.find(i => codeKey(i.code)===k); if (it) return {it, via:"ma"};
+  const a = (S.alias||[]).find(x => codeKey(x.ma)===k), ai = a && S.items.find(i => i.id===a.itemId); return ai ? {it:ai, via:"phu"} : null }
+// mặt hàng có thể là cùng hàng với một mã chưa có: mất số 0 đầu, hoặc cùng tên
+function codeCands(code, name){ const z = zKey(code), out = [];
+  S.items.forEach(i => { if (z && zKey(i.code)===z) out.push({it:i, why:"zero"}); else if (name && nameKey(i.name)===nameKey(name)) out.push({it:i, why:"ten"}) });
+  return out.sort((a,b) => (a.why==="zero"?0:1) - (b.why==="zero"?0:1)) }
+const canCat = () => role !== "kho";
 const supKey = s => " " + nrm(s).replace(/[.,]/g, " ") + " ";
 const COUNT_UNITS = ["cai","chiec","hop","thung","bao","chai","lon","goi","tui","can","cuon","bich","kien","vi","khay","qua","trai","bo"];
 const MV = m => `${m.type==="nhap"?"nhập":"xuất"} ${nq(m.qty)} ${(item(m.itemId)||{}).unit||""} ngày ${m.date}`;
@@ -1051,6 +1091,8 @@ function dataChecks(){ const out = [], add = (lvl, kind, text, acts = []) => out
   byName.forEach(g => { if (g.length < 2 || g.every(i => seen.has(i.id))) return;
     const sameUnit = g.every(i => nrm(i.unit)===nrm(g[0].unit));
     add(sameUnit ? "p-red" : "p-amb", "Cùng tên, khác mã", `"${g[0].name}" đang có ${g.length} mã: ${g.map(i => `${i.code} (${i.unit||"chưa có ĐVT"}, tồn ${nq(i.stock)})`).join(", ")}.${sameUnit?"":" Đơn vị khác nhau, có thể là hai quy cách thật; kiểm tra trước khi gộp."}`, [["Gộp mã", `data-merge="${g.map(i=>i.id).join(",")}"`]]) });
+  const zk = new Map(); S.items.forEach(it => { const k = zKey(it.code); if (k) zk.set(k, [...(zk.get(k)||[]), it]) });
+  zk.forEach(g => { if (g.length < 2 || g.every(i => seen.has(i.id))) return; add("p-red", "Mã mất số 0 đầu", `${g.map(i => `"${i.code}" (${i.name})`).join(" và ")} chỉ khác nhau ở số 0 đầu mã. Thường do Excel tự bỏ số 0 khi mở file.`, [["Gộp mã", `data-merge="${g.map(i=>i.id).join(",")}"`]]) });
   // 2. Mã lỗi, thiếu thông tin, định mức sai
   S.items.forEach(it => { const c = String(it.code||"");
     if (!c.trim()) add("p-red", "Thiếu mã", `${it.name} chưa có mã hàng.`, [itemBtn(it)]);
@@ -1087,12 +1129,46 @@ function dataChecks(){ const out = [], add = (lvl, kind, text, acts = []) => out
 function chkView(){ const list = dataChecks(), nR = list.filter(c => c.lvl==="p-red").length, kinds = [...new Set(list.map(c => c.kind))];
   const aiGroups = aiChk && (aiChk.nhom||[]).map(g => ({...g, its:(g.ma||[]).map(c => S.items.find(i => i.code===c)).filter(Boolean)})).filter(g => g.its.length > 1);
   return `<div class="note">App tự dò mã trùng (khác hoa/thường, khoảng trắng, dấu gạch, cùng tên khác mã), mã sai định dạng, tồn âm, phiếu trùng, ngày lạ, số lượng bất thường, nhà cung cấp trùng, báo giá lệch đơn vị. AI dò thêm mã viết khác nhưng cùng một hàng. Không có gì tự sửa: bạn bấm nút mới sửa hoặc gộp.</div>
+  <div class="card" style="margin-bottom:12px"><h2 style="margin-bottom:4px">Đối chiếu mã SKU với tên hàng</h2><p class="date" style="margin:0 0 8px">Chọn file có cột Mã SKU (hoặc Mã hàng) và Tên hàng, ví dụ file Tổng hợp nhập xuất tồn hay danh mục hàng của phần mềm bán hàng. App so từng mã với danh mục: mã có tên khác, mã mới trùng tên mã cũ, mã mất số 0 ở đầu, mã trong app không có trong file.${S.aliasOn?"":" <b>Máy chủ chưa có bảng mã phụ, Quản lý chạy file SQL bo-sung-ma-phu.sql.</b>"}</p>
+  <div class="row"><input type="file" id="skuFile" accept=".xlsx,.xls,.csv" style="max-width:340px">${(S.alias||[]).length?`<button class="btn sm" id="aliasList">Xem ${S.alias.length} mã phụ</button>`:""}</div><div id="skuOut" style="margin-top:10px">${skuRes?skuHTML():""}</div></div>
   <div class="row" style="margin-bottom:12px"><button class="btn pri" id="chkAI">${aiChk?"AI dò lại":"AI dò mã nghi trùng"}</button><span class="date">${list.length ? `${list.length} vấn đề, ${nR} lỗi cần sửa ngay. Kiểm tra trên ${S.items.length} mã và ${S.moves.length} phiếu gần nhất.` : ""}</span></div>
   ${aiChk ? `<div class="aibox"><div class="eyebrow">AI dò mã nghi trùng</div>${aiChk.nhan_xet?`<div style="margin-bottom:8px">${esc(aiChk.nhan_xet)}</div>`:""}
     ${aiGroups.length ? `<div class="grid" style="gap:8px">${aiGroups.map(g => `<div class="card"><div class="row" style="margin-bottom:4px">${pill(["Nghi trùng", g.chac==="cao"?"p-red":"p-amb"])}<b>${g.its.map(i => esc(i.code+" · "+i.name)).join("  ↔  ")}</b></div><div>${esc(g.ly_do||"")}</div><div class="row" style="margin-top:6px"><button class="btn sm" data-merge="${g.its.map(i=>i.id).join(",")}" data-keep="${esc(g.giu||"")}">Gộp mã</button></div></div>`).join("")}</div>` : `<div class="date">AI không thấy mã nào nghi trùng ngoài các lỗi bên dưới.</div>`}
     ${(aiChk.khac||[]).length ? `<div style="margin-top:8px">${aiChk.khac.map(k => `<div>- ${esc((k.ma?k.ma+": ":"")+(k.van_de||""))}</div>`).join("")}</div>` : ""}</div>` : ""}
   ${list.length ? `<div class="row" style="margin-bottom:8px">${kinds.map(k => pill([`${k} ${list.filter(c=>c.kind===k).length}`, list.find(c=>c.kind===k).lvl])).join("")}</div>
   <div class="grid" style="gap:8px">${list.map(c => `<div class="card"><div class="row" style="margin-bottom:4px">${pill([c.kind, c.lvl])}</div><div>${esc(c.text)}</div>${c.acts.length?`<div class="row" style="margin-top:6px">${c.acts.map(([t,a]) => `<button class="btn sm" ${a}>${t}</button>`).join("")}</div>`:""}</div>`).join("")}</div>` : `<div class="empty">Không phát hiện mã trùng, mã lỗi hay phiếu lỗi.</div>`}` }
+let skuRes = null;
+async function skuRead(file){ const out = $("#skuOut"); out.innerHTML = `<div class="date">Đang đọc file…</div>`;
+  try { let rows; if (/\.csv$/i.test(file.name)) rows = parseCSV(await file.text()); else { if (!window.XLSX) throw new Error("Chưa tải được bộ đọc Excel, tải lại trang.");
+      const wb = XLSX.read(await file.arrayBuffer(), {type:"array"}), ws = wb.Sheets[wb.SheetNames[0]]; rows = XLSX.utils.sheet_to_json(ws, {header:1, raw:true, defval:""});
+      Object.keys(ws).forEach(a => { if (a[0]==="!") return; const cl = ws[a]; if (cl.t==="n" && cl.w && /^0\d/.test(cl.w)) { const p = XLSX.utils.decode_cell(a); if (rows[p.r]) rows[p.r][p.c] = cl.w } }) }
+    const hi = rows.findIndex(r => r.some(c => /^ma sku$|^ma hang/.test(nbase(c)))); if (hi < 0) throw new Error('không thấy cột "Mã SKU" hoặc "Mã hàng"');
+    const H = rows[hi].map(nbase), ci = H.findIndex(h => /^ma sku$|^ma hang/.test(h)), ni = H.findIndex(h => /^ten hang/.test(h)); if (ni < 0) throw new Error('không thấy cột "Tên hàng"');
+    const F = []; rows.slice(hi+1).forEach(r => { const code = String(r[ci] ?? "").trim(), name = String(r[ni] ?? "").trim(); if (code && name && !/^tong/.test(nrm(code))) F.push({code, name}) });
+    const R = {lech:[], moi:[], thieu:[], file:file.name, n:F.length}, inFile = new Set();
+    F.forEach(f => { const h = byCode(f.code); if (h) { inFile.add(h.it.id); const s = nameSim(h.it.name, f.name); if (s < 1) R.lech.push({...f, it:h.it, via:h.via, s}) }
+      else { const cs = codeCands(f.code, f.name); R.moi.push({...f, cs}); cs.forEach(c => inFile.add(c.it.id)) } });
+    R.thieu = S.items.filter(i => !inFile.has(i.id)); R.lech.sort((a,b) => a.s - b.s); R.moi.sort((a,b) => b.cs.length - a.cs.length); skuRes = R; out.innerHTML = skuHTML() }
+  catch (e) { out.innerHTML = `<div class="note" style="background:var(--red-soft);color:var(--red)">Không đọc được file: ${esc(e.message||e)}</div>` } }
+function skuHTML(){ const R = skuRes, ed = canCat(), al = S.aliasOn && ed;
+  const sec = (t, n, body, lvl) => `<h3 style="margin:12px 0 6px;font-size:15px">${pill([String(n), n ? lvl : "p-green"])} ${t}</h3>${n ? body : `<div class="date">Không có.</div>`}`;
+  const tbl = (head, rows) => `<div class="tbl" style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:8px"><table><thead><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+  return `<div class="date">File ${esc(R.file)}: ${R.n} mã.</div>
+  ${sec("Mã có trong app nhưng tên khác", R.lech.length, tbl(["Mã", "Tên trong app", "Tên trong file", ""], R.lech.map(r => `<tr${r.s<0.6?' style="background:var(--red-soft)"':""}><td class="num">${esc(r.code)}${r.via==="phu"?`<div class="date">mã phụ của ${esc(r.it.code)}</div>`:""}</td><td>${esc(r.it.name)}</td><td>${esc(r.name)}${r.s<0.6?`<div class="date" style="color:var(--red)">khác hẳn, có thể mã bị dùng cho hàng khác</div>`:`<div class="date">gần giống</div>`}</td><td style="white-space:nowrap">${ed?`<button class="btn sm" data-skuname="${r.it.id}" data-v="${esc(r.name)}">Đổi tên theo file</button>`:""}</td></tr>`)), "p-red")}
+  ${sec("Mã trong file chưa có trong app", R.moi.length, tbl(["Mã trong file", "Tên trong file", "Có thể là", ""], R.moi.slice(0, 300).map(r => `<tr><td class="num">${esc(r.code)}</td><td>${esc(r.name)}</td><td>${r.cs.length ? r.cs.slice(0,3).map(c => `${esc(c.it.code)} · ${esc(c.it.name)} <span class="date">(${c.why==="zero"?"chỉ khác số 0 đầu":"cùng tên"})</span>`).join("<br>") : `<span class="date">Không thấy mã nào giống. Sẽ tự thêm khi nhập báo cáo.</span>`}</td><td style="white-space:nowrap">${r.cs.length && ed ? r.cs.slice(0,1).map(c => `${al?`<button class="btn sm" data-skualias="${c.it.id}" data-v="${esc(r.code)}">Thêm làm mã phụ của ${esc(c.it.code)}</button> `:""}<button class="btn sm" data-skucode="${c.it.id}" data-v="${esc(r.code)}">Đổi mã ${esc(c.it.code)} → ${esc(r.code)}</button>`).join("") : ""}</td></tr>`)), "p-amb")}
+  ${sec("Mã trong app không có trong file", R.thieu.length, `<div class="date" style="margin-bottom:6px">Có thể là mã tạo tay, mã cũ hoặc mã tự sinh khi nhập file. Nếu là hàng thật trùng với mã khác thì dùng nút Gộp mã ở danh sách bên dưới, hoặc bấm vào mã để sửa.</div>` + tbl(["Mã", "Tên", "Tồn", ""], R.thieu.slice(0, 300).map(i => `<tr><td class="num">${esc(i.code)}</td><td>${esc(i.name)}</td><td class="r num">${nq(i.stock)} ${esc(i.unit)}</td><td><button class="btn sm" data-item="${i.id}">Sửa</button></td></tr>`)), "p-blue")}` }
+function skuAct(fn, msg){ fn(); save(); toast(msg) }
+document.addEventListener("change", e => { if (e.target.id==="skuFile" && e.target.files[0]) skuRead(e.target.files[0]) });
+document.addEventListener("click", e => { const t = e.target.closest("button"); if (!t) return; const it = t.dataset.skuname || t.dataset.skualias || t.dataset.skucode ? item(+(t.dataset.skuname || t.dataset.skualias || t.dataset.skucode)) : null, v = t.dataset.v;
+  if (t.dataset.skuname) skuAct(() => { it.name = v; skuRes.lech = skuRes.lech.filter(r => !(r.it.id===it.id && r.name===v)) }, `Đã đổi tên ${it.code} thành "${v}"`);
+  if (t.dataset.skualias) skuAct(() => { S.alias.push({ma:v, itemId:it.id, note:"Đối chiếu SKU"}); skuRes.moi = skuRes.moi.filter(r => r.code!==v) }, `Đã thêm ${v} làm mã phụ của ${it.code}`);
+  if (t.dataset.skucode) { if (S.items.some(i => i.id!==it.id && codeKey(i.code)===codeKey(v))) return toast(`Mã ${v} đã có ở mặt hàng khác`);
+    skuAct(() => { if (S.aliasOn) S.alias.push({ma:it.code, itemId:it.id, note:"Mã cũ trước khi đổi"}); S.alias = S.alias.filter(a => codeKey(a.ma)!==codeKey(v)); it.code = v; skuRes.moi = skuRes.moi.filter(r => r.code!==v) }, `Đã đổi mã thành ${v}${S.aliasOn?", mã cũ giữ làm mã phụ":""}`) }
+  if (t.id==="aliasList") aliasForm();
+  if (t.dataset.aliasdel) { S.alias = S.alias.filter(a => a.ma!==t.dataset.aliasdel); save(); closeModal(); toast("Đã xóa mã phụ") } });
+function aliasForm(){ modal(`<h2>Mã phụ</h2><p class="sub">Mã phụ là mã SKU khác (từ phần mềm bán hàng hoặc file) cùng chỉ về một mặt hàng trong app. Khi nhập báo cáo hay nhập file, mã phụ được ghi vào đúng mặt hàng chính.</p>
+  <div class="tbl" style="max-height:380px;overflow:auto"><table><thead><tr><th>Mã phụ</th><th>Mặt hàng chính</th><th>Nguồn</th><th></th></tr></thead><tbody>${S.alias.map(a => { const i = item(a.itemId) || {code:"?", name:"?"}; return `<tr><td class="num">${esc(a.ma)}</td><td>${esc(i.code)} · ${esc(i.name)}</td><td class="date">${esc(a.note)}</td><td>${canCat()?`<button class="btn sm" data-aliasdel="${esc(a.ma)}">Xóa</button>`:""}</td></tr>` }).join("")}</tbody></table></div>
+  <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" data-close>Đóng</button></div>`) }
 async function runChkAI(btn){ if (!SAMPLE) return aiOff();
   btn.disabled = true; btn.textContent = "AI đang dò…";
   const cat = S.items.map(i => `${i.code} | ${i.name} | ${i.unit} | ${i.sup||""}`).join("\n");
@@ -1231,6 +1307,7 @@ async function load(){
   const opt = q => all(q).catch(() => null);
   const [fp, ct] = await Promise.all([opt(() => SB.from("thanh_pham").select("*").order("ma")), opt(() => SB.from("cong_thuc").select("*").order("id"))]);
   n.giaOff = fp === null || ct === null;
+  const mp = await opt(() => SB.from("ma_phu").select("*").order("ma")); n.aliasOn = mp !== null; n.alias = (mp||[]).map(a => ({ma:a.ma, itemId:a.hang_id, note:a.ghi_chu||""}));
   n.fp = (fp||[]).map(f => ({id:f.id, code:f.ma, name:f.ten, unit:f.dvt||"cái", group:f.nhom||"", yield:num(f.san_luong)||1, other:num(f.chi_phi_khac), loss:num(f.hao_hut), lb:f.ln_buon==null?null:num(f.ln_buon), ll:f.ln_le==null?null:num(f.ln_le), note:f.ghi_chu||""}));
   n.ct = (ct||[]).map(l => ({id:l.id, fp:l.thanh_pham_id, itemId:l.hang_id, qty:num(l.so_luong), du:l.dvt_dung||"", conv:num(l.quy_doi)||1}));
   const lots = await SB.rpc("lo_han_dung", {p_kho:KHO}).then(r => r.error ? null : r.data || [], () => null);
@@ -1264,6 +1341,9 @@ async function push(a, b){
     itemId[it.id] = id;
     if (!o || changed(o, it, ["min","max","lead","cycle"])) await ok(SB.from("dinh_muc").upsert({hang_id:id, kho_id:KHO, ton_min:+it.min||0, ton_max:+it.max||0, giao_ngay:+it.lead||0, chu_ky:it.cycle==="Tháng"?"Tháng":"Tuần"})) }
   const iid = x => itemId[x] ?? x;
+  if (b.aliasOn) { const have = new Set((a.alias||[]).map(x => x.ma)), keep = new Set(b.alias.map(x => x.ma));
+    for (const x of a.alias||[]) if (!keep.has(x.ma)) await ok(SB.from("ma_phu").delete().eq("ma", x.ma));
+    const nw = b.alias.filter(x => !have.has(x.ma)).map(x => ({ma:x.ma, hang_id:iid(x.itemId), ghi_chu:x.note||null})); if (nw.length) await ok(SB.from("ma_phu").upsert(nw)) }
   // 3. Báo giá
   const QA = byId(a.quotes), QB = byId(b.quotes);
   for (const q of a.quotes) if (!QB.has(String(q.id))) await ok(SB.from("bao_gia").delete().eq("id", q.id));
